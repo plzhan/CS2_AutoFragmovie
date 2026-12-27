@@ -1,0 +1,19 @@
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Local runtime cache, demos, rendered videos & downloaded BGM
+cache/
+outputs/
+music_library/
+settings.json
+*.dem
+*.mp4
+*.wav
+*.mp3
+*.part
+*.log
+
+# Third-party HLAE portable binaries (download separately per README)
+tools/hlae/
