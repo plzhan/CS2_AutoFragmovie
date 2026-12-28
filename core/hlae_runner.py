@@ -23,33 +23,49 @@ from .config import (
     hidden_subprocess_kwargs,
     is_process_running_win32,
 )
-from .strategy_engine import RoundEditPlan
+from .strategy_engine import InterHighlightBridgePlan, RoundEditPlan
 
 
 def is_cs2_running() -> bool:
     return is_process_running_win32("cs2.exe")
 
 
-def generate_director_js(plans: list[RoundEditPlan], capture_fps: int = 120) -> str:
-    """Serialize all HlaeTakeSpecs across all selected rounds into an autonomous HLAE JS state machine."""
+def generate_director_js(
+    plans: list[RoundEditPlan],
+    inter_bridges: list[InterHighlightBridgePlan] | None = None,
+    capture_fps: int = 60,
+) -> str:
+    """Serialize all HlaeTakeSpecs (per-round + inter-multikill '移步换境' bridges) into an autonomous HLAE JS state machine."""
     js_takes = []
-    for plan in plans:
+
+    def _append_take(owner_sid: str, t):
+        js_takes.append({
+            "name": t.take_name,
+            "mode": t.mode,
+            "ownerSteamId": owner_sid,
+            "steamId": t.steam_id,
+            "playerName": t.player_name,
+            "killTick": int(t.kill_tick),
+            "gotoTick": int(t.goto_tick) if t.goto_tick is not None else None,
+            "startTick": int(t.start_tick),
+            "endTick": int(t.end_tick),
+            "clearDeathmsg": bool(t.clear_deathmsg),
+            "arenaCam": t.arena_cam,
+            "flythrough": t.flythrough,
+            "orbitCfg": t.orbit_cfg,
+        })
+
+    bridge_map = {}
+    for br in (inter_bridges or []):
+        bridge_map[br.to_highlight.highlight_id] = br
+
+    for idx, plan in enumerate(plans):
+        if idx > 0 and plan.highlight.highlight_id in bridge_map:
+            br = bridge_map[plan.highlight.highlight_id]
+            _append_take(plan.highlight.player_steamid, br.take)
         owner_sid = plan.highlight.player_steamid
         for t in plan.takes:
-            js_takes.append({
-                "name": t.take_name,
-                "mode": t.mode,
-                "ownerSteamId": owner_sid,
-                "steamId": t.steam_id,
-                "playerName": t.player_name,
-                "killTick": int(t.kill_tick),
-                "gotoTick": int(t.goto_tick) if t.goto_tick is not None else None,
-                "startTick": int(t.start_tick),
-                "endTick": int(t.end_tick),
-                "clearDeathmsg": bool(t.clear_deathmsg),
-                "arenaCam": t.arena_cam,
-                "flythrough": t.flythrough,
-            })
+            _append_take(owner_sid, t)
 
     takes_json = json.dumps(js_takes, ensure_ascii=False, indent=2)
     rec_dir_escaped = str(TAKES_DIR).replace("\\", "\\\\")
@@ -266,11 +282,11 @@ def generate_director_js(plans: list[RoundEditPlan], capture_fps: int = 120) -> 
     }}
 
     function ensureRoamingMode(take) {{
-        if (frameCounter - lastSpecCmdFrame < 16) return;
+        if (frameCounter - lastSpecCmdFrame < 14) return;
         const obs = getLocalObserverState();
         const owner = findPlayerController(take.ownerSteamId, take.playerName);
-        if (obs && obs.obsMode === 2 && (!owner || obs.targetCtrlIndex === owner.index)) {{
-            const cmds = ["spec_mode 4", "spec_mode 3", "spec_mode"];
+        if (!obs || (obs.obsMode === 2 && (!owner || obs.targetCtrlIndex === owner.index))) {{
+            const cmds = ["spec_mode 5", "spec_mode 4", "spec_mode 3", "spec_mode"];
             mirv.exec(cmds[specRetryStep % cmds.length]);
             specRetryStep++;
             lastSpecCmdFrame = frameCounter;
@@ -307,33 +323,90 @@ def generate_director_js(plans: list[RoundEditPlan], capture_fps: int = 120) -> 
 
         if (activeCamMode === "CAM_TRAIL") {{
             const cur = updateOwnerTrail(activeTake);
-            if (!cur || trail.length < 4) return;
-            const delayed = trail[Math.max(0, trail.length - 48)];
-            const yawRad = (cur.yaw * Math.PI) / 180.0;
-            const rightX = Math.sin(yawRad);
-            const rightY = -Math.cos(yawRad);
-            const desiredX = delayed.x + rightX * 16.0;
-            const desiredY = delayed.y + rightY * 16.0;
-            const desiredZ = delayed.z + 18.0;
+            if (!cur) return;
 
-            const lookX = cur.x + Math.cos(yawRad) * 90.0;
-            const lookY = cur.y + Math.sin(yawRad) * 90.0;
-            const lookZ = cur.z - 8.0;
-            const look = calcLookAngles(desiredX, desiredY, desiredZ, lookX, lookY, lookZ);
+            const oc = activeTake.orbitCfg || {{}};
+            const orbDir = (oc.orbit_dir === -1) ? -1.0 : 1.0;
+            const radii = (oc.radii && oc.radii.length >= 2) ? oc.radii : [118.0, 118.0, 118.0, 118.0, 118.0];
+            const stTick = (oc.orbit_start_tick !== undefined) ? oc.orbit_start_tick : activeTake.startTick;
+            const etTick = (oc.orbit_end_tick !== undefined) ? oc.orbit_end_tick : activeTake.endTick;
+            const span = Math.max(16, etTick - stTick);
+            const rawU = Math.max(0.0, Math.min(1.0, (mirv.getDemoTick() - stTick) / span));
 
             if (camState === null) {{
-                camState = {{ x: desiredX, y: desiredY, z: desiredZ, pitch: look.pitch, yaw: look.yaw }};
+                camState = {{
+                    px: cur.x, py: cur.y, pz: cur.z,
+                    pyaw: cur.yaw, ppitch: cur.pitch,
+                    u: rawU,
+                    cx: cur.x, cy: cur.y, cz: cur.z,
+                    cpitch: 0.0, cyaw: cur.yaw,
+                    initedCam: false
+                }};
             }} else {{
-                const a = 0.085;
-                camState.x += (desiredX - camState.x) * a;
-                camState.y += (desiredY - camState.y) * a;
-                camState.z += (desiredZ - camState.z) * a;
-                camState.pitch += (look.pitch - camState.pitch) * a;
-                camState.yaw = lerpAngle(camState.yaw, look.yaw, a);
+                camState.px += (cur.x - camState.px) * 0.28;
+                camState.py += (cur.y - camState.py) * 0.28;
+                camState.pz += (cur.z - camState.pz) * 0.28;
+                camState.pyaw = lerpAngle(camState.pyaw, cur.yaw, 0.22);
+                camState.ppitch += (cur.pitch - camState.ppitch) * 0.25;
+                camState.u += (rawU - camState.u) * 0.26;
             }}
+
+            const u = camState.u;
+            // Phase 1 (u: 0 -> 0.78): 1-body-back (~118u) 180-deg orbit from front of subject -> open side -> directly behind!
+            // Phase 2 (u: 0.78 -> 1.00): Seamless push-in from 1-body-back into back of head (R->18u) aligning to 1st-person POV!
+            const wOrb = Math.max(0.0, Math.min(1.0, u / 0.78));
+            const sOrb = wOrb * wOrb * (3.0 - 2.0 * wOrb);
+
+            const wPush = Math.max(0.0, Math.min(1.0, (u - 0.78) / 0.22));
+            const sPush = wPush * wPush * (3.0 - 2.0 * wPush);
+
+            const rScaled = sOrb * (radii.length - 1);
+            const rIdx = Math.min(radii.length - 2, Math.floor(rScaled));
+            const rFrac = rScaled - rIdx;
+            const baseR = radii[rIdx] * (1.0 - rFrac) + radii[rIdx + 1] * rFrac;
+            const activeR = baseR * (1.0 - sPush) + 18.0 * sPush;
+
+            const yawRad = (camState.pyaw * Math.PI) / 180.0;
+            const phi = yawRad + orbDir * Math.PI * sOrb;
+
+            const desiredX = camState.px + activeR * Math.cos(phi);
+            const desiredY = camState.py + activeR * Math.sin(phi);
+            const zLift = 22.0 * (1.0 - sPush);
+            const desiredZ = camState.pz + zLift;
+
+            const fwdBlend = Math.pow(sOrb, 3.0) * (0.35 + 0.65 * sPush);
+            const fwdDist = 260.0 * fwdBlend;
+            const pitchRad = (-camState.ppitch * Math.PI) / 180.0;
+            const lookX = camState.px + Math.cos(yawRad) * Math.cos(pitchRad) * fwdDist;
+            const lookY = camState.py + Math.sin(yawRad) * Math.cos(pitchRad) * fwdDist;
+            const lookZ = (camState.pz - 12.0 * (1.0 - fwdBlend)) + Math.sin(pitchRad) * fwdDist;
+
+            const look = calcLookAngles(desiredX, desiredY, desiredZ, lookX, lookY, lookZ);
+            const targetPitch = look.pitch * (1.0 - sPush * 0.85) + camState.ppitch * (sPush * 0.85);
+            const targetYaw = lerpAngle(look.yaw, camState.pyaw, sPush * 0.85);
+
+            if (!camState.initedCam) {{
+                camState.cx = desiredX;
+                camState.cy = desiredY;
+                camState.cz = desiredZ;
+                camState.cpitch = targetPitch;
+                camState.cyaw = targetYaw;
+                camState.initedCam = true;
+            }} else {{
+                const followAlpha = 0.24 + 0.35 * sPush;
+                camState.cx += (desiredX - camState.cx) * followAlpha;
+                camState.cy += (desiredY - camState.cy) * followAlpha;
+                camState.cz += (desiredZ - camState.cz) * followAlpha;
+                camState.cpitch += (targetPitch - camState.cpitch) * followAlpha;
+                camState.cyaw = lerpAngle(camState.cyaw, targetYaw, followAlpha);
+            }}
+
+            const roll = -orbDir * 2.8 * Math.sin(Math.PI * sOrb) * (1.0 - sPush);
+            const fov = 82.0 + 8.0 * sPush;
+
             return {{
-                x: camState.x, y: camState.y, z: camState.z,
-                rX: camState.pitch, rY: camState.yaw, rZ: -2.0, fov: 78.0
+                x: camState.cx, y: camState.cy, z: camState.cz,
+                rX: camState.cpitch, rY: camState.cyaw, rZ: roll, fov: fov
             }};
         }}
 
@@ -641,6 +714,7 @@ def run_hlae_batch_capture(
     dem_path: Path,
     cs2_root: Path,
     plans: list[RoundEditPlan],
+    inter_bridges: list[InterHighlightBridgePlan] | None = None,
     capture_fps: int = 60,
     resolution_mode: str = "game_stretched_1080p",
     log_cb: Callable[[str], None] | None = None,
@@ -696,14 +770,17 @@ def run_hlae_batch_capture(
         )
 
     director_js_path = snippets_dir / "auto_director.js"
-    director_js_path.write_text(generate_director_js(plans, capture_fps=capture_fps), encoding="utf-8")
+    director_js_path.write_text(
+        generate_director_js(plans, inter_bridges=inter_bridges, capture_fps=capture_fps),
+        encoding="utf-8",
+    )
 
     csgo_dir = cs2_root / "game" / "csgo"
     staged_dem = csgo_dir / "auto_stage.dem"
     staged_cfg = csgo_dir / "cfg" / "auto_stage.cfg"
     console_log = csgo_dir / "console.log"
 
-    total_takes = sum(len(p.takes) for p in plans)
+    total_takes = sum(len(p.takes) for p in plans) + len(inter_bridges or [])
     exact_start_ticks: dict[str, int] = {}
 
     try:

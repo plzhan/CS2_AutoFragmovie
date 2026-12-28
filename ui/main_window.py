@@ -9,6 +9,7 @@ Features:
 
 import os
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -39,7 +40,7 @@ from core.music_search import (
     download_online_track,
     search_online_tracks,
 )
-from core.strategy_engine import build_round_edit_plan, fmt_weapon
+from core.strategy_engine import build_inter_multikill_bridges, build_round_edit_plan, fmt_weapon
 from core.video_composer import compose_export_pipeline
 
 ctk.set_appearance_mode("Dark")
@@ -95,6 +96,7 @@ class AutoFragmovieApp(ctk.CTk):
         self.cancel_event = threading.Event()
         self._bg_pil: Image.Image | None = None
         self._bg_resize_after_id: str | None = None
+        self._task_start_ts: float | None = None
 
         self.title("CS2 高光自动剪辑器 // COUNTER-STRIKE 2 FRAGMOVIE STUDIO (官匹 · 5E · 完美)")
         self.geometry("1320x860")
@@ -283,15 +285,24 @@ class AutoFragmovieApp(ctk.CTk):
 
         self.lbl_stage = ctk.CTkLabel(
             status_row,
-            text="就绪：请导入 官匹 / 5E / 完美 Demo，自动识别全部 3杀/4杀/5杀 并以全屏窗口 4:3 拉伸流畅录制。",
+            text="就绪：请导入 官匹 / 5E / 完美 Demo，自动识别全部 3杀/4杀/5杀 并以原生全屏 4:3 拉伸流畅录制。",
             font=("Microsoft YaHei UI", 12, "bold"),
             text_color=ACCENT_CYAN,
             anchor="w",
         )
-        self.lbl_stage.grid(row=0, column=0, sticky="w")
+        self.lbl_stage.grid(row=0, column=0, sticky="ew", padx=(0, 10))
 
-        self.prog_task = ctk.CTkProgressBar(status_row, height=10, progress_color=ACCENT_GOLD)
-        self.prog_task.grid(row=1, column=0, pady=(4, 2), sticky="ew")
+        self.lbl_pct = ctk.CTkLabel(
+            status_row,
+            text="0.0%  |  待命",
+            font=("Consolas", 12, "bold"),
+            text_color=ACCENT_GOLD,
+            anchor="e",
+        )
+        self.lbl_pct.grid(row=0, column=1, sticky="e")
+
+        self.prog_task = ctk.CTkProgressBar(status_row, height=12, progress_color=ACCENT_GOLD)
+        self.prog_task.grid(row=1, column=0, columnspan=2, pady=(4, 2), sticky="ew")
         self.prog_task.set(0.0)
 
         self.txt_log = ctk.CTkTextbox(
@@ -503,7 +514,7 @@ class AutoFragmovieApp(ctk.CTk):
         self.var_3d_cam = tk.BooleanVar(value=bool(self.settings.get("enable_3d_cam", True)))
         ctk.CTkSwitch(
             sec2,
-            text="启用 3D 移步换境走廊穿梭 & 开场跟拍运镜",
+            text="启用开场 180°环绕切入主视角 & 跨多杀 3D 移步换境",
             variable=self.var_3d_cam,
             progress_color=ACCENT_CYAN,
             font=("Microsoft YaHei UI", 12),
@@ -886,7 +897,13 @@ class AutoFragmovieApp(ctk.CTk):
         def _do():
             self.lbl_stage.configure(text=text)
             if frac is not None:
-                self.prog_task.set(max(0.0, min(1.0, frac)))
+                clamped = max(0.0, min(1.0, frac))
+                self.prog_task.set(clamped)
+                if self._task_start_ts is not None:
+                    el = max(0, int(time.time() - self._task_start_ts))
+                    self.lbl_pct.configure(text=f"{clamped * 100:5.1f}%  |  已耗时 {el // 60:02d}:{el % 60:02d}")
+                else:
+                    self.lbl_pct.configure(text=f"{clamped * 100:5.1f}%" if clamped > 0 else "0.0%  |  待命")
 
         self.after(0, _do)
 
@@ -965,6 +982,7 @@ class AutoFragmovieApp(ctk.CTk):
                 self._set_stage(0.0, f"解析失败: {e}")
                 self.after(0, lambda err=str(e): messagebox.showerror("Demo 解析失败", err))
             finally:
+                self._task_start_ts = None
                 self.after(0, lambda: self.btn_start.configure(state="normal"))
                 self.after(0, self.refresh_disk_meter)
 
@@ -1118,14 +1136,7 @@ class AutoFragmovieApp(ctk.CTk):
         ).grid(row=0, column=2, padx=8, pady=(8, 1), sticky="ew")
 
         route = " ➔ ".join([k["callout"] for k in hl.kills if k["callout"]]) or "多点位正面交锋"
-        fly_cnt = sum(
-            1
-            for k in hl.kills[1:]
-            if k.get("flythrough_from_prev")
-            and k["flythrough_from_prev"].get("net_displacement", 0) >= 330
-            and k["flythrough_from_prev"].get("dt_sec", 0) >= 3.0
-        )
-        line2 = f"标签: {hl.badge_title}   |   路线: {route}   |   3D移步换境: {fly_cnt}段   |   高光分: {int(hl.score)}"
+        line2 = f"标签: {hl.badge_title}   |   路线: {route}   |   开场: 退身位180°环绕入眼   |   内部: 随机闪白+动模   |   高光分: {int(hl.score)}"
         ctk.CTkLabel(
             card,
             text=line2,
@@ -1186,7 +1197,7 @@ class AutoFragmovieApp(ctk.CTk):
     def _collect_and_save_settings(self) -> dict:
         out_dir = Path(self.var_output_dir.get().strip() or str(OUTPUTS_DIR))
         if out_dir.drive.upper() != "E:":
-            messagebox.showwarning("磁盘约束保护", "按 5GB E盘专属规则，输出目录已自动锁定回 E:\\CS2_AutoFragmovie\\outputs")
+            messagebox.showwarning("磁盘约束保护", "按 8GB E盘专属规则，输出目录已自动锁定回 E:\\CS2_AutoFragmovie\\outputs")
             out_dir = OUTPUTS_DIR
             self.var_output_dir.set(str(out_dir))
 
@@ -1240,8 +1251,8 @@ class AutoFragmovieApp(ctk.CTk):
         rep = get_disk_usage_report()
         if rep["total_bytes"] > MAX_BUDGET_BYTES * 0.92:
             messagebox.showwarning(
-                "E盘 5GB 配额接近上限",
-                "E:\\CS2_AutoFragmovie 当前已占用超过 4.6 GB，请先清理旧成品或点击右上角「清理缓存」。",
+                "E盘 8GB 配额接近上限",
+                "E:\\CS2_AutoFragmovie 当前已占用超过 7.3 GB，请先清理旧成品或点击右上角「清理缓存」。",
             )
             return
 
@@ -1250,9 +1261,10 @@ class AutoFragmovieApp(ctk.CTk):
         self.btn_preview_music.configure(text="▶ 试听选中曲目", fg_color="#1E293B")
 
         self.cancel_event.clear()
+        self._task_start_ts = time.time()
         self.btn_start.configure(state="disabled")
         self.btn_stop.configure(state="normal")
-        self.prog_task.set(0.02)
+        self._set_stage(0.02, "正在初始化多视角导演方案与全图 3D 导航路线...")
 
         def _pipeline_worker():
             try:
@@ -1269,29 +1281,46 @@ class AutoFragmovieApp(ctk.CTk):
                         slowmo_factor=cfg["slowmo_factor"],
                     )
                     plans.append(plan)
+                    t_chain = " ➔ ".join(plan.transition_summary) if plan.transition_summary else "无内部切镜"
                     self._append_log(
-                        f"  [策略规划] 第 {hl.round_num} 回合 {hl.player_name} ({hl.kill_count}K): "
-                        f"生成 {len(plan.takes)} 个 HLAE 机位、{len(plan.segments)} 段剪辑分镜"
+                        f"  [单段规划] 第 {hl.round_num} 回合 {hl.player_name} ({hl.kill_count}K): "
+                        f"{len(plan.takes)} 机位 | 内部随机衔接: [{t_chain}]"
                     )
 
-                self._set_stage(0.05, "阶段 1/2：正在以全屏窗口 4:3 拉伸模式录制 CS2 多视角素材（请勿手动关闭游戏）...")
+                inter_bridges = []
+                if cfg["export_mode"] in ("merge", "both") and len(plans) >= 2 and cfg["enable_3d_cam"]:
+                    inter_bridges = build_inter_multikill_bridges(
+                        nav_graph=self.analysis.nav_graph,
+                        plans=plans,
+                        enable_3d_cam=True,
+                    )
+                    for br in inter_bridges:
+                        arc = (br.take.flythrough or {}).get("arc_length", 0)
+                        self._append_log(
+                            f"  [跨多杀移步换境] R{br.from_highlight.round_num} ({br.from_highlight.kill_count}K) "
+                            f"➔ R{br.to_highlight.round_num} ({br.to_highlight.kill_count}K) · 3D走廊轨迹 {arc:.0f}u"
+                        )
+
+                self._set_stage(0.05, "阶段 1/2：正在以原生全屏 4:3 拉伸模式录制 CS2 多视角素材（请勿手动关闭游戏）...")
                 exact_ticks = run_hlae_batch_capture(
                     dem_path=self.analysis.dem_path,
                     cs2_root=Path(cfg["cs2_root"]),
                     plans=plans,
+                    inter_bridges=inter_bridges,
                     capture_fps=cfg["capture_fps"],
                     resolution_mode=cfg["resolution_mode"],
                     log_cb=self._append_log,
-                    progress_cb=lambda f, msg: self._set_stage(0.05 + f * 0.53, f"阶段 1/2 (CS2全屏窗口内录): {msg}"),
+                    progress_cb=lambda f, msg: self._set_stage(0.05 + f * 0.53, f"阶段 1/2 (CS2全屏内录): {msg}"),
                     cancel_event=self.cancel_event,
                 )
                 self.after(0, self.refresh_disk_meter)
 
-                self._set_stage(0.60, "阶段 2/2：正在执行慢动作插帧、移步换境融合、HUD压制与鼓点混音...")
+                self._set_stage(0.56, "阶段 2/2 (后期合成与合并): 正在启动分镜慢放补帧、转场衔接与总集压制...")
                 outputs = compose_export_pipeline(
                     plans=plans,
                     exact_start_ticks=exact_ticks,
                     output_dir=Path(cfg["output_dir"]),
+                    inter_bridges=inter_bridges,
                     export_mode=cfg["export_mode"],
                     capture_fps=cfg["capture_fps"],
                     resolution_mode=cfg["resolution_mode"],
@@ -1301,7 +1330,7 @@ class AutoFragmovieApp(ctk.CTk):
                     bgm_volume=cfg["bgm_volume"],
                     auto_clean=True,
                     log_cb=self._append_log,
-                    progress_cb=lambda f, msg: self._set_stage(0.60 + f * 0.40, f"阶段 2/2 (后期成片): {msg}"),
+                    progress_cb=lambda f, msg: self._set_stage(0.56 + f * 0.44, f"阶段 2/2 · 当前任务: {msg}"),
                     cancel_event=self.cancel_event,
                 )
 
@@ -1325,6 +1354,7 @@ class AutoFragmovieApp(ctk.CTk):
                 self._set_stage(0.0, f"任务出错: {e}")
                 self.after(0, lambda err=str(e): messagebox.showerror("自动剪辑出错", err))
             finally:
+                self._task_start_ts = None
                 self.after(0, lambda: self.btn_start.configure(state="normal"))
                 self.after(0, lambda: self.btn_stop.configure(state="disabled"))
                 self.after(0, self.refresh_disk_meter)

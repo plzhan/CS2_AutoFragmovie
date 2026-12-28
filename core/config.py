@@ -23,7 +23,7 @@ MUSIC_LIB_DIR = APP_ROOT / "music_library"
 UI_ASSETS_DIR = APP_ROOT / "ui" / "assets"
 SETTINGS_FILE = APP_ROOT / "settings.json"
 
-MAX_BUDGET_BYTES = 5 * (1024 ** 3)  # 5.00 GB strict budget on E:\
+MAX_BUDGET_BYTES = 8 * (1024 ** 3)  # 8.00 GB default budget on E:\
 CREATE_NO_WINDOW = 0x08000000
 
 
