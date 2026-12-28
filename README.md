@@ -15,6 +15,10 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/plzhan/CS2_AutoFragmovie/releases/latest"><b>📦 下载 Windows 免安装绿色便携版 EXE（GitHub Releases 最新版 · 含 HLAE 解压即用）</b></a>
+</p>
+
+<p align="center">
   <a href="docs/CS2_AutoFragmovie_tutorial_showcase.mp4"><b>▶️ 点击观看 / 下载 1080p 60FPS《平台使用教程与实机效果展示》有声全片（仓库直达 · 55秒）</b></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
   <a href="https://github.com/plzhan/CS2_AutoFragmovie/releases/tag/v1.0.0"><b>💎 下载高码率原画版教程与成品视频（GitHub Release v1.0.0）</b></a>
@@ -79,7 +83,17 @@
 
 ## 五、环境部署与快速上手指南（Windows 10 / 11）
 
-### 1. 安装 Python 依赖
+### 方式 A：免安装绿色便携版 EXE（推荐 · 解压即用）
+无需安装 Python、Conda 或手动配置 FFmpeg 与 HLAE：
+1. 前往 [**GitHub Releases 最新版**](https://github.com/plzhan/CS2_AutoFragmovie/releases/latest) 下载 **`CS2_AutoFragmovie_v1.1.0_Portable_Win64.zip`**（约 151 MB），解压至任意磁盘目录（保持文件夹完整，请勿单独拖出 `.exe`）；
+2. 确保 Steam 已登录且 CS2 当前未在运行，直接双击运行 **`CS2高光自动剪辑器.exe`**；
+3. 在首次启动弹出的 **「⚙ Demo 录像与 CS2 路径配置向导」** 中指定你的 Demo 目录与 CS2 根目录即可开箱使用。
+
+---
+
+### 方式 B：Python 源码运行与自行打包 EXE
+
+#### 1. 安装 Python 依赖
 克隆本仓库至任意磁盘目录后，建议使用 Python `3.10 ~ 3.12`（可使用虚拟环境 `.venv` 或 Conda）：
 
 ```bash
@@ -88,11 +102,13 @@ cd CS2_AutoFragmovie
 pip install -r requirements.txt
 ```
 
-### 2. 放置便携版 HLAE 组件
+> 如需自行重新编译绿色便携版 `.exe` 与 `.zip` 发布包，安装 `pip install pyinstaller` 后执行 `python build_exe.py`，成品将自动输出至 `release/` 目录。
+
+#### 2. 放置便携版 HLAE 组件
 1. 前往 [HLAE 官方 Releases](https://github.com/advancedfx/advancedfx/releases) 下载最新便携包（如 `hlae_2_194_0.zip`），解压至项目目录下的 `tools/hlae/`（确保存在 `tools/hlae/HLAE.exe` 与 `tools/hlae/x64/AfxHookSource2.dll`）。
 2. **无需手动配置 FFmpeg**：软件在启动录制时会自动将 `imageio-ffmpeg` 内置的编码器路径绑定至 `tools/hlae/ffmpeg/ffmpeg.ini`，解压即用。
 
-### 3. 启动软件并确认 Demo 路径
+#### 3. 启动软件并确认 Demo 路径
 1. 确保 Steam 客户端已登录且 CS2 当前未在运行，双击 **`启动_CS2高光自动剪辑器.vbs`**（或执行 `python app.py`）。
 2. **首次启动时会自动弹出「⚙ Demo 录像与 CS2 路径配置向导」**：
    * **个人常用 Demo 目录（推荐）**：指定你集中存放下载好的 `.dem` / `.zip` 录像的文件夹；
@@ -108,8 +124,9 @@ pip install -r requirements.txt
 
 ```text
 CS2_AutoFragmovie/
-├── 启动_CS2高光自动剪辑器.vbs     # 自适应路径无黑框静默启动入口（自动识别 .venv / Conda / 系统 Python）
-├── app.py                        # 程序主入口（自动隔离临时缓存至项目内 cache/tmp）
+├── 启动_CS2高光自动剪辑器.vbs     # 源码模式自适应无黑框静默启动入口（自动识别 .venv / Conda / 系统 Python）
+├── build_exe.py                  # 一键编译免安装绿色便携版 EXE 与 Release ZIP 打包脚本
+├── app.py                        # 程序主入口（兼容源码启动与 PyInstaller 独立 EXE 运行）
 ├── requirements.txt              # Python 运行环境依赖清单
 ├── README.md                     # 项目架构、部署与使用说明文档
 ├── core/

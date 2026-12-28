@@ -19,3 +19,9 @@ settings.json
 
 # Third-party HLAE portable binaries (download separately per README)
 tools/hlae/
+
+# PyInstaller EXE build & release packages
+build/
+dist/
+release/
+*.spec

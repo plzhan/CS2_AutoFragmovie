@@ -6,13 +6,22 @@ import re
 import shutil
 import string
 import subprocess
+import sys
 import tempfile
 import winreg
 from pathlib import Path
 
-# Dynamically anchor all files, caches, and temp dirs to the portable project root directory
-# (Works out-of-the-box on any drive C:/D:/E:/F: where the user places or clones the repository)
-APP_ROOT = Path(__file__).resolve().parent.parent
+# Support both source execution and frozen PyInstaller portable EXE (`--onedir`):
+# - APP_ROOT: writable portable directory holding CS2高光自动剪辑器.exe (or repo root), tools/, outputs/, music_library/, cache/, settings.json
+# - BUNDLE_ROOT: PyInstaller `_internal` (`sys._MEIPASS`) holding bundled read-only assets (`ui/assets/`)
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+if IS_FROZEN:
+    APP_ROOT = Path(sys.executable).resolve().parent
+    BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", APP_ROOT))
+else:
+    APP_ROOT = Path(__file__).resolve().parent.parent
+    BUNDLE_ROOT = APP_ROOT
+
 TOOLS_DIR = APP_ROOT / "tools"
 HLAE_DIR = TOOLS_DIR / "hlae"
 CACHE_DIR = APP_ROOT / "cache"
@@ -22,7 +31,7 @@ TAKES_DIR = CACHE_DIR / "takes"
 POST_DIR = CACHE_DIR / "post_work"
 OUTPUTS_DIR = APP_ROOT / "outputs"
 MUSIC_LIB_DIR = APP_ROOT / "music_library"
-UI_ASSETS_DIR = APP_ROOT / "ui" / "assets"
+UI_ASSETS_DIR = (BUNDLE_ROOT / "ui" / "assets") if (BUNDLE_ROOT / "ui" / "assets").exists() else (APP_ROOT / "ui" / "assets")
 SETTINGS_FILE = APP_ROOT / "settings.json"
 
 MAX_BUDGET_BYTES = 8 * (1024 ** 3)  # 8.00 GB default workspace quota budget
@@ -31,7 +40,7 @@ CREATE_NO_WINDOW = 0x08000000
 
 def enforce_workspace_temp():
     """Redirect process TEMP/TMP into `<APP_ROOT>/cache/tmp` so system C:\\ temp is never polluted."""
-    for d in (
+    writable_dirs = [
         TOOLS_DIR,
         CACHE_DIR,
         TMP_DIR,
@@ -40,8 +49,10 @@ def enforce_workspace_temp():
         POST_DIR,
         OUTPUTS_DIR,
         MUSIC_LIB_DIR,
-        UI_ASSETS_DIR,
-    ):
+    ]
+    if not IS_FROZEN:
+        writable_dirs.append(UI_ASSETS_DIR)
+    for d in writable_dirs:
         d.mkdir(parents=True, exist_ok=True)
     tmp_str = str(TMP_DIR)
     os.environ["TEMP"] = tmp_str
@@ -131,8 +142,11 @@ def discover_steam_root() -> Path | None:
     for drv in _iter_existing_drives():
         for rel in ("Steam", "steam", r"Program Files (x86)\Steam", r"Program Files\Steam"):
             c = Path(drv) / rel
-            if (c / "steam.exe").exists() or (c / "steamapps").exists():
-                return c
+            try:
+                if (c / "steam.exe").exists() or (c / "steamapps").exists():
+                    return c
+            except OSError:
+                continue
     return None
 
 
@@ -187,45 +201,51 @@ def detect_cs2_video_config() -> dict:
         pass
 
     video_txt: Path | None = None
-    if steam_root and (steam_root / "userdata").exists():
-        if active_uid > 0:
-            cand = steam_root / "userdata" / str(active_uid) / "730" / "local" / "cfg" / "cs2_video.txt"
-            if cand.exists():
-                video_txt = cand
-        if video_txt is None:
-            all_txts = list((steam_root / "userdata").glob("*/730/local/cfg/cs2_video.txt"))
-            if all_txts:
-                video_txt = max(all_txts, key=lambda p: p.stat().st_mtime)
+    try:
+        if steam_root and (steam_root / "userdata").exists():
+            if active_uid > 0:
+                cand = steam_root / "userdata" / str(active_uid) / "730" / "local" / "cfg" / "cs2_video.txt"
+                if cand.exists():
+                    video_txt = cand
+            if video_txt is None:
+                all_txts = list((steam_root / "userdata").glob("*/730/local/cfg/cs2_video.txt"))
+                if all_txts:
+                    video_txt = max(all_txts, key=lambda p: p.stat().st_mtime)
+    except OSError:
+        video_txt = None
 
     width, height, aspect_mode = 1920, 1080, 1
     cfg_files: list[Path] = []
 
-    if video_txt and video_txt.exists():
-        cfg_dir = video_txt.parent
-        seen_cfgs: set[Path] = set()
-        for fn in ("cs2_video.txt", "cs2_video.txt.bak", "cs2_user_convars_0_slot0.vcfg", "cs2_machine_convars.vcfg"):
-            fp = cfg_dir / fn
-            if fp.exists() and fp not in seen_cfgs:
-                cfg_files.append(fp)
-                seen_cfgs.add(fp)
-        for vfp in cfg_dir.glob("*.vcfg"):
-            if vfp.exists() and vfp not in seen_cfgs:
-                cfg_files.append(vfp)
-                seen_cfgs.add(vfp)
+    try:
+        if video_txt and video_txt.exists():
+            cfg_dir = video_txt.parent
+            seen_cfgs: set[Path] = set()
+            for fn in ("cs2_video.txt", "cs2_video.txt.bak", "cs2_user_convars_0_slot0.vcfg", "cs2_machine_convars.vcfg"):
+                fp = cfg_dir / fn
+                if fp.exists() and fp not in seen_cfgs:
+                    cfg_files.append(fp)
+                    seen_cfgs.add(fp)
+            for vfp in cfg_dir.glob("*.vcfg"):
+                if vfp.exists() and vfp not in seen_cfgs:
+                    cfg_files.append(vfp)
+                    seen_cfgs.add(vfp)
 
-        txt = video_txt.read_text(encoding="utf-8", errors="ignore")
-        mw = re.findall(r'"setting\.defaultres"\s+"(\d+)"', txt)
-        mh = re.findall(r'"setting\.defaultresheight"\s+"(\d+)"', txt)
-        ma = re.findall(r'"setting\.aspectratiomode"\s+"(\d+)"', txt)
-        if mw:
-            width = max(640, int(mw[-1]))
-        if mh:
-            height = max(480, int(mh[-1]))
-        if ma:
-            aspect_mode = int(ma[-1])
-        else:
-            ratio = width / max(1, height)
-            aspect_mode = 0 if ratio < 1.45 else (2 if ratio < 1.68 else 1)
+            txt = video_txt.read_text(encoding="utf-8", errors="ignore")
+            mw = re.findall(r'"setting\.defaultres"\s+"(\d+)"', txt)
+            mh = re.findall(r'"setting\.defaultresheight"\s+"(\d+)"', txt)
+            ma = re.findall(r'"setting\.aspectratiomode"\s+"(\d+)"', txt)
+            if mw:
+                width = max(640, int(mw[-1]))
+            if mh:
+                height = max(480, int(mh[-1]))
+            if ma:
+                aspect_mode = int(ma[-1])
+            else:
+                ratio = width / max(1, height)
+                aspect_mode = 0 if ratio < 1.45 else (2 if ratio < 1.68 else 1)
+    except OSError:
+        pass
 
     aspect_label = {0: "4:3", 1: "16:9", 2: "16:10"}.get(aspect_mode, f"{width}:{height}")
     return {
@@ -402,13 +422,20 @@ def get_disk_usage_report() -> dict:
     out_b = dir_size_bytes(OUTPUTS_DIR)
     music_b = dir_size_bytes(MUSIC_LIB_DIR)
     tools_b = dir_size_bytes(TOOLS_DIR)
-    code_b = sum(
-        p.stat().st_size
-        for sub in (APP_ROOT / "core", APP_ROOT / "ui")
-        if sub.exists()
-        for p in sub.rglob("*")
-        if p.is_file()
-    )
+    if IS_FROZEN:
+        code_b = dir_size_bytes(APP_ROOT / "_internal")
+        try:
+            code_b += Path(sys.executable).stat().st_size
+        except OSError:
+            pass
+    else:
+        code_b = sum(
+            p.stat().st_size
+            for sub in (APP_ROOT / "core", APP_ROOT / "ui")
+            if sub.exists()
+            for p in sub.rglob("*")
+            if p.is_file()
+        )
     total_b = cache_b + out_b + music_b + tools_b + code_b
     anchor = APP_ROOT.anchor or str(APP_ROOT)
     disk_usage = shutil.disk_usage(anchor)

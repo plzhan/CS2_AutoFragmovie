@@ -7,6 +7,7 @@ Features:
 - Inline Online Royalty-Free Music Search + 1-click Background Preview (winmm) + Download to `<APP_ROOT>/music_library`.
 """
 
+import ctypes
 import os
 import threading
 import time
@@ -119,11 +120,20 @@ class DemoPathSetupDialog(ctk.CTkToplevel):
         self.configure(fg_color=BG_DARK)
         self.transient(master)
         self.grab_set()
+        ico_file = UI_ASSETS_DIR / "cs2_icon.ico"
+        if ico_file.exists():
+            self.after(120, lambda: self._safe_set_icon(ico_file))
 
         self._vars: dict[str, tk.StringVar] = {}
         self._status_lbls: dict[str, ctk.CTkLabel] = {}
         self._build_ui()
         self._refresh_all_statuses()
+
+    def _safe_set_icon(self, ico_file: Path):
+        try:
+            self.iconbitmap(str(ico_file))
+        except Exception:
+            pass
 
     def _build_ui(self):
         self.grid_columnconfigure(0, weight=1)
@@ -270,18 +280,21 @@ class DemoPathSetupDialog(ctk.CTkToplevel):
             lbl.configure(text="⚪ 未设置（可留空）" if key != "cs2_root" else "⚠ 请指定 CS2 根目录", text_color=TEXT_MUTED)
             return
         p = Path(raw)
-        if key == "cs2_root":
-            exe = p / "game" / "bin" / "win64" / "cs2.exe"
-            if exe.exists():
-                lbl.configure(text="✅ 已识别 cs2.exe", text_color=ACCENT_GREEN)
+        try:
+            if key == "cs2_root":
+                exe = p / "game" / "bin" / "win64" / "cs2.exe"
+                if exe.exists():
+                    lbl.configure(text="✅ 已识别 cs2.exe", text_color=ACCENT_GREEN)
+                else:
+                    lbl.configure(text="❌ 未找到 game\\bin\\win64\\cs2.exe", text_color=ACCENT_RED)
+                return
+            if p.exists() and p.is_dir():
+                cnt = _count_demos_in_dir(p)
+                lbl.configure(text=f"✅ 目录有效（当前含 {cnt} 个录像文件）", text_color=ACCENT_GREEN)
             else:
-                lbl.configure(text="❌ 未找到 game\\bin\\win64\\cs2.exe", text_color=ACCENT_RED)
-            return
-        if p.exists() and p.is_dir():
-            cnt = _count_demos_in_dir(p)
-            lbl.configure(text=f"✅ 目录有效（当前含 {cnt} 个录像文件）", text_color=ACCENT_GREEN)
-        else:
-            lbl.configure(text="❌ 该目录不存在", text_color=ACCENT_RED)
+                lbl.configure(text="❌ 该目录不存在", text_color=ACCENT_RED)
+        except OSError:
+            lbl.configure(text="⚠ 当前无权限读取该路径", text_color=ACCENT_GOLD)
 
     def _refresh_all_statuses(self):
         for k in self._vars:
@@ -365,10 +378,21 @@ class AutoFragmovieApp(ctk.CTk):
         self._bg_resize_after_id: str | None = None
         self._task_start_ts: float | None = None
 
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CS2.AutoFragmovie.Studio.1.0")
+        except Exception:
+            pass
+
         self.title("CS2 高光自动剪辑器 // COUNTER-STRIKE 2 FRAGMOVIE STUDIO (官匹 · 5E · 完美)")
         self.geometry("1320x860")
         self.minsize(1160, 780)
         self.configure(fg_color=BG_DARK)
+        ico_file = UI_ASSETS_DIR / "cs2_icon.ico"
+        if ico_file.exists():
+            try:
+                self.iconbitmap(str(ico_file))
+            except Exception:
+                pass
 
         self._setup_cs2_background()
         self._build_layout()
@@ -1673,7 +1697,7 @@ class AutoFragmovieApp(ctk.CTk):
 
             except InterruptedError as ie:
                 self._append_log(f"[已取消] {ie}")
-                self._set_stage(0.0, "任务已手动取消，正在回收 E 盘临时缓存...")
+                self._set_stage(0.0, "任务已手动取消，正在回收临时缓存...")
                 clean_temp_cache(keep_extracted_dem=True)
             except Exception as e:
                 self._append_log(f"[失败] {e}")
