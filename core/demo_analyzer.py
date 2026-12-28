@@ -1,6 +1,6 @@
 """
 Universal CS2 Demo Analyzer for 5E Arena (5E对战平台) & Perfect World Arena (完美世界竞技平台).
-- Extracts .dem, .zip, .gz, .dem.gz, .bz2 strictly inside E:\\CS2_AutoFragmovie\\cache\\extracted
+- Extracts .dem, .zip, .gz, .dem.gz, .bz2 strictly inside `<APP_ROOT>/cache/extracted`
 - Auto-detects tickrate, filters warmup & knife rounds (拼刀局), reconciles dual nicknames via SteamID64
 - Extracts all 3K / 4K / 5K multi-kill highlights with 3D positions, angles, pre-damage, and 1vN clutch telemetry.
 """
@@ -135,7 +135,7 @@ def detect_platform(source_path: Path, header: dict, player_names: list[str]) ->
 
 
 def extract_to_dem(source_path: Path, log_cb: Callable[[str], None] | None = None) -> Path:
-    """Extract .zip / .gz / .dem.gz / .bz2 into E:\\CS2_AutoFragmovie\\cache\\extracted, or return .dem."""
+    """Extract .zip / .gz / .dem.gz / .bz2 into `<APP_ROOT>/cache/extracted`, or return .dem."""
     if not source_path.exists():
         raise FileNotFoundError(f"找不到指定的录像文件: {source_path}")
     enforce_e_drive_temp()

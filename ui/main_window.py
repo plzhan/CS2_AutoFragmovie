@@ -4,7 +4,7 @@ Features:
 - Authentic Counter-Strike 2 tactical background canvas (CT/AK-47/Glock HUD watermarks, Dust2 silhouette, amber/cyan borders)
 - Three-platform support: Steam Official Matchmaking (replays) / 5E Arena / Perfect World Arena + automatic Demo version compatibility check
 - Fullscreen-Windowed 4:3 Stretched smooth 60FPS real-time capture default
-- Inline Online Royalty-Free Music Search + 1-click Background Preview (winmm) + Download to E:\\CS2_AutoFragmovie\\music_library.
+- Inline Online Royalty-Free Music Search + 1-click Background Preview (winmm) + Download to `<APP_ROOT>/music_library`.
 """
 
 import os
@@ -23,12 +23,14 @@ from core.config import (
     MUSIC_LIB_DIR,
     OUTPUTS_DIR,
     UI_ASSETS_DIR,
+    auto_detect_platform_demo_dirs,
     clean_temp_cache,
     detect_cs2_client_patch,
     detect_cs2_video_config,
-    discover_platform_demo_dirs,
-    enforce_e_drive_temp,
+    discover_cs2_root,
+    enforce_workspace_temp,
     get_disk_usage_report,
+    get_effective_demo_dirs,
     load_settings,
     save_settings,
 )
@@ -68,15 +70,280 @@ EXPORT_MODE_LABELS = {
 }
 EXPORT_CODE_TO_LABEL = {v: k for k, v in EXPORT_MODE_LABELS.items()}
 
+PLATFORM_META = {
+    "custom": ("常用Demo目录", "custom_demo_dir"),
+    "official": ("Steam官匹录像目录", "official_demo_dir"),
+    "5e": ("5E对战平台Demo目录", "five_e_demo_dir"),
+    "pw": ("完美世界竞技平台Demo目录", "pw_demo_dir"),
+}
+
+
+def _count_demos_in_dir(p: Path | None) -> int:
+    if not p:
+        return 0
+    try:
+        if not p.exists() or not p.is_dir():
+            return 0
+        exts = (".dem", ".zip", ".gz", ".bz2")
+        return sum(
+            1
+            for f in p.iterdir()
+            if f.is_file()
+            and f.name.lower().endswith(exts)
+            and not f.name.lower().endswith(".dem.info")
+            and f.name.lower() != "auto_stage.dem"
+        )
+    except OSError:
+        return 0
+
+
+class DemoPathSetupDialog(ctk.CTkToplevel):
+    """
+    Explicit Demo & CS2 Directory Setup Wizard.
+    Guides new GitHub users on first launch (or anytime via '⚙ 路径设置') to explicitly confirm
+    their personal Demo folders and CS2 client directory, with optional 1-click reference scan.
+    """
+
+    def __init__(self, master: "AutoFragmovieApp", first_run: bool = False):
+        super().__init__(master)
+        self.app = master
+        self.first_run = first_run
+
+        self.title(
+            "⚙ 首次使用向导 · 请确认 Demo 录像与 CS2 游戏路径"
+            if first_run
+            else "⚙ Demo 录像存放目录与 CS2 游戏路径设置"
+        )
+        self.geometry("820x590")
+        self.minsize(760, 560)
+        self.configure(fg_color=BG_DARK)
+        self.transient(master)
+        self.grab_set()
+
+        self._vars: dict[str, tk.StringVar] = {}
+        self._status_lbls: dict[str, ctk.CTkLabel] = {}
+        self._build_ui()
+        self._refresh_all_statuses()
+
+    def _build_ui(self):
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        top = ctk.CTkFrame(self, fg_color=CARD_BG, corner_radius=10, border_width=1, border_color=CS2_AMBER_BORDER)
+        top.grid(row=0, column=0, padx=18, pady=(14, 8), sticky="ew")
+        hdr_txt = (
+            "👋 欢迎使用 CS2 高光自动剪辑器！请先确认你的 Demo 存放路径"
+            if self.first_run
+            else "⚙ 配置各平台 Demo 录像目录与 CS2 客户端根目录"
+        )
+        ctk.CTkLabel(top, text=hdr_txt, font=("Microsoft YaHei UI", 16, "bold"), text_color=ACCENT_GOLD).pack(
+            anchor="w", padx=16, pady=(10, 3)
+        )
+        ctk.CTkLabel(
+            top,
+            text="请手动指定你实际存放比赛 Demo 的文件夹（不玩的平台可留空；也可点左下角「扫描默认路径」自动填入后再核对确认）：",
+            font=("Microsoft YaHei UI", 11),
+            text_color=TEXT_MUTED,
+        ).pack(anchor="w", padx=16, pady=(0, 10))
+
+        body = ctk.CTkScrollableFrame(self, fg_color=CARD_BG, corner_radius=10, border_width=1, border_color=CARD_BORDER)
+        body.grid(row=1, column=0, padx=18, pady=4, sticky="nsew")
+        body.grid_columnconfigure(0, weight=1)
+
+        fields = [
+            (
+                "custom_demo_dir",
+                "⭐ 个人常用 Demo 文件夹（强烈推荐）",
+                "你平时集中存放下载好的 .dem / .zip 比赛录像的任意自定义目录（支持任意盘符）",
+                self.app.settings.get("custom_demo_dir", ""),
+            ),
+            (
+                "official_demo_dir",
+                "Steam 官方匹配录像目录（官匹）",
+                r"通常位于 ...\Counter-Strike Global Offensive\game\csgo\replays",
+                self.app.settings.get("official_demo_dir", ""),
+            ),
+            (
+                "five_e_demo_dir",
+                "5E 对战平台 Demo 目录",
+                r"可在 5E 客户端「设置 -> 录像管理」查看，默认常在 %APPDATA%\5E对战平台\demo",
+                self.app.settings.get("five_e_demo_dir", ""),
+            ),
+            (
+                "pw_demo_dir",
+                "完美世界竞技平台 Demo 目录",
+                r"可在完美平台「设置 -> 录像路径」查看，默认常在 %APPDATA%\Wmpvp\demo",
+                self.app.settings.get("pw_demo_dir", ""),
+            ),
+            (
+                "cs2_root",
+                "🎮 CS2 游戏客户端根目录（内录必填）",
+                r"Steam 库右键 Counter-Strike 2 -> 管理 -> 浏览本地文件（含 game\bin\win64\cs2.exe 的目录）",
+                self.app.var_cs2_root.get().strip() or self.app.settings.get("cs2_root", ""),
+            ),
+        ]
+
+        for idx, (key, title, hint, init_val) in enumerate(fields):
+            row_card = ctk.CTkFrame(body, fg_color="#0B101A", corner_radius=8, border_width=1, border_color="#1E2C45")
+            row_card.grid(row=idx, column=0, padx=10, pady=5, sticky="ew")
+            row_card.grid_columnconfigure(0, weight=1)
+
+            hdr_line = ctk.CTkFrame(row_card, fg_color="transparent")
+            hdr_line.grid(row=0, column=0, columnspan=2, padx=12, pady=(7, 1), sticky="ew")
+            ctk.CTkLabel(hdr_line, text=title, font=("Microsoft YaHei UI", 12, "bold"), text_color=TEXT_MAIN).pack(side="left")
+            st_lbl = ctk.CTkLabel(hdr_line, text="", font=("Microsoft YaHei UI", 11), text_color=TEXT_MUTED)
+            st_lbl.pack(side="right")
+            self._status_lbls[key] = st_lbl
+
+            ctk.CTkLabel(row_card, text=hint, font=("Microsoft YaHei UI", 10), text_color=TEXT_MUTED).grid(
+                row=1, column=0, columnspan=2, padx=12, pady=(0, 3), sticky="w"
+            )
+
+            var = tk.StringVar(value=init_val)
+            var.trace_add("write", lambda *_, k=key: self._refresh_single_status(k))
+            self._vars[key] = var
+
+            ent = ctk.CTkEntry(row_card, textvariable=var, height=28, font=("Microsoft YaHei UI", 11))
+            ent.grid(row=2, column=0, padx=(12, 6), pady=(0, 8), sticky="ew")
+
+            ctk.CTkButton(
+                row_card,
+                text="📂 浏览选择",
+                width=94,
+                height=28,
+                fg_color="#1E293B",
+                hover_color="#334155",
+                font=("Microsoft YaHei UI", 11),
+                command=lambda k=key, t=title: self._pick_dir(k, t),
+            ).grid(row=2, column=1, padx=(0, 12), pady=(0, 8))
+
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.grid(row=2, column=0, padx=18, pady=(8, 14), sticky="ew")
+
+        ctk.CTkButton(
+            foot,
+            text="🔍 自动扫描本机常见默认路径填入（供参考）",
+            width=260,
+            height=34,
+            fg_color="#1E293B",
+            hover_color="#334155",
+            font=("Microsoft YaHei UI", 12),
+            command=self._auto_fill_reference_paths,
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            foot,
+            text="✅ 确认并保存路径配置",
+            width=180,
+            height=34,
+            fg_color=ACCENT_GOLD,
+            hover_color="#D99B00",
+            text_color="#090D14",
+            font=("Microsoft YaHei UI", 13, "bold"),
+            command=self._save_and_close,
+        ).pack(side="right", padx=(8, 0))
+
+        ctk.CTkButton(
+            foot,
+            text="稍后设置",
+            width=96,
+            height=34,
+            fg_color="#334155",
+            hover_color="#475569",
+            font=("Microsoft YaHei UI", 12),
+            command=self.destroy,
+        ).pack(side="right")
+
+    def _pick_dir(self, key: str, title: str):
+        cur = self._vars[key].get().strip()
+        init_d = cur if (cur and Path(cur).exists()) else str(APP_ROOT)
+        chosen = filedialog.askdirectory(title=f"选择 {title}", initialdir=init_d, parent=self)
+        if chosen:
+            self._vars[key].set(chosen)
+
+    def _refresh_single_status(self, key: str):
+        lbl = self._status_lbls.get(key)
+        if not lbl:
+            return
+        raw = self._vars[key].get().strip()
+        if not raw:
+            lbl.configure(text="⚪ 未设置（可留空）" if key != "cs2_root" else "⚠ 请指定 CS2 根目录", text_color=TEXT_MUTED)
+            return
+        p = Path(raw)
+        if key == "cs2_root":
+            exe = p / "game" / "bin" / "win64" / "cs2.exe"
+            if exe.exists():
+                lbl.configure(text="✅ 已识别 cs2.exe", text_color=ACCENT_GREEN)
+            else:
+                lbl.configure(text="❌ 未找到 game\\bin\\win64\\cs2.exe", text_color=ACCENT_RED)
+            return
+        if p.exists() and p.is_dir():
+            cnt = _count_demos_in_dir(p)
+            lbl.configure(text=f"✅ 目录有效（当前含 {cnt} 个录像文件）", text_color=ACCENT_GREEN)
+        else:
+            lbl.configure(text="❌ 该目录不存在", text_color=ACCENT_RED)
+
+    def _refresh_all_statuses(self):
+        for k in self._vars:
+            self._refresh_single_status(k)
+
+    def _auto_fill_reference_paths(self):
+        cs2_cur = self._vars["cs2_root"].get().strip()
+        c_root = Path(cs2_cur) if (cs2_cur and Path(cs2_cur).exists()) else discover_cs2_root()
+        if c_root and not cs2_cur:
+            self._vars["cs2_root"].set(str(c_root))
+
+        detected = auto_detect_platform_demo_dirs(c_root)
+        key_map = {
+            "official": "official_demo_dir",
+            "5e": "five_e_demo_dir",
+            "pw": "pw_demo_dir",
+        }
+        filled = 0
+        for short_k, setting_k in key_map.items():
+            dp = detected.get(short_k)
+            if dp and not self._vars[setting_k].get().strip():
+                self._vars[setting_k].set(str(dp))
+                filled += 1
+        self._refresh_all_statuses()
+        messagebox.showinfo(
+            "扫描完成",
+            f"已将本机探测到的默认路径填入空白栏（新填入 {filled} 项）。\n请核对是否为你的真实录像保存目录，确认无误后点击「✅ 确认并保存路径配置」。",
+            parent=self,
+        )
+
+    def _save_and_close(self):
+        cs2_val = self._vars["cs2_root"].get().strip()
+        if cs2_val and not (Path(cs2_val) / "game" / "bin" / "win64" / "cs2.exe").exists():
+            if not messagebox.askyesno(
+                "CS2 路径核对",
+                "当前填写的 CS2 根目录下未找到 game\\bin\\win64\\cs2.exe，录制时将无法启动游戏。\n仍要暂时保存吗？",
+                parent=self,
+            ):
+                return
+
+        for k, var in self._vars.items():
+            self.app.settings[k] = var.get().strip()
+        self.app.settings["paths_confirmed"] = True
+        save_settings(self.app.settings)
+
+        if cs2_val:
+            self.app.var_cs2_root.set(cs2_val)
+            self.app.client_patch = detect_cs2_client_patch(Path(cs2_val))
+        self.app.platform_dirs = get_effective_demo_dirs(self.app.settings)
+        self.app._append_log("✅ 已更新并保存本机 Demo 录像目录与 CS2 客户端路径配置。")
+        self.destroy()
+
 
 class AutoFragmovieApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        enforce_e_drive_temp()
+        enforce_workspace_temp()
         self.settings = load_settings()
-        self.platform_dirs = discover_platform_demo_dirs()
+        self.platform_dirs = get_effective_demo_dirs(self.settings)
         self.game_vid_cfg = detect_cs2_video_config()
-        self.client_patch = detect_cs2_client_patch()
+        c_root_init = Path(self.settings["cs2_root"]) if self.settings.get("cs2_root") else None
+        self.client_patch = detect_cs2_client_patch(c_root_init)
         self.previewer = WinmmAudioPreviewer()
 
         gw, gh, ga = self.game_vid_cfg["width"], self.game_vid_cfg["height"], self.game_vid_cfg["aspect_label"]
@@ -107,6 +374,10 @@ class AutoFragmovieApp(ctk.CTk):
         self._build_layout()
         self.refresh_disk_meter()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        # Prompt new users on first launch to explicitly confirm their Demo & CS2 paths!
+        if not self.settings.get("paths_confirmed", False):
+            self.after(280, lambda: self._open_path_setup_dialog(first_run=True))
 
     # ------------------------------------------------------------------
     # CS2 Tactical Wallpaper Backdrop
@@ -151,7 +422,7 @@ class AutoFragmovieApp(ctk.CTk):
         # Side padding (54px) exposes the CS2 CT Operator (left) & AK-47/Glock-18 tactical HUD artwork (right)!
         side_pad = 54
 
-        # 1. Top CS2 Tactical Header + E:\ 5GB Quota Meter
+        # 1. Top CS2 Tactical Header + 8GB Workspace Quota Meter
         header = ctk.CTkFrame(
             self,
             fg_color=CARD_BG,
@@ -183,7 +454,7 @@ class AutoFragmovieApp(ctk.CTk):
 
         self.lbl_quota = ctk.CTkLabel(
             quota_box,
-            text="E盘配额: 计算中...",
+            text="工作区配额: 计算中...",
             font=("Microsoft YaHei UI", 12),
             text_color=TEXT_MUTED,
         )
@@ -232,37 +503,49 @@ class AutoFragmovieApp(ctk.CTk):
         ctk.CTkButton(
             btn_frame,
             text="📂 选择文件",
-            width=92,
+            width=88,
             height=33,
             fg_color=ACCENT_GOLD,
             hover_color="#D99B00",
             text_color="#090D14",
             font=("Microsoft YaHei UI", 12, "bold"),
             command=lambda: self._browse_demo(None),
-        ).pack(side="left", padx=3)
+        ).pack(side="left", padx=2)
 
-        for lbl_txt, key in (("官匹目录", "official"), ("5E目录", "5e"), ("完美目录", "pw")):
+        for lbl_txt, key in (("常用目录", "custom"), ("官匹目录", "official"), ("5E目录", "5e"), ("完美目录", "pw")):
             ctk.CTkButton(
                 btn_frame,
                 text=lbl_txt,
-                width=78,
+                width=72,
                 height=33,
                 fg_color="#1E293B",
                 hover_color="#334155",
-                font=("Microsoft YaHei UI", 12),
-                command=lambda k=key: self._browse_demo(self.platform_dirs.get(k)),
+                font=("Microsoft YaHei UI", 11),
+                command=lambda k=key: self._browse_platform_demo(k),
             ).pack(side="left", padx=2)
 
         ctk.CTkButton(
             btn_frame,
+            text="⚙ 路径设置",
+            width=84,
+            height=33,
+            fg_color="#27364F",
+            hover_color="#3B4F73",
+            text_color=ACCENT_GOLD,
+            font=("Microsoft YaHei UI", 11, "bold"),
+            command=lambda: self._open_path_setup_dialog(first_run=False),
+        ).pack(side="left", padx=2)
+
+        ctk.CTkButton(
+            btn_frame,
             text="⚡ 载入最新对局",
-            width=118,
+            width=114,
             height=33,
             fg_color="#0F766E",
             hover_color="#0D9488",
             font=("Microsoft YaHei UI", 12, "bold"),
             command=self._load_latest_platform_demo,
-        ).pack(side="left", padx=(4, 0))
+        ).pack(side="left", padx=(3, 0))
 
         # 3. Main Workspace
         workspace = ctk.CTkFrame(self, fg_color=BG_DARK, corner_radius=0)
@@ -713,8 +996,8 @@ class AutoFragmovieApp(ctk.CTk):
             command=lambda v: self.lbl_vol_val.configure(text=f"{int(round(float(v) * 100))}%"),
         ).pack(fill="x", padx=12, pady=(1, 8))
 
-        # Section 4: Paths (Strictly Locked on E:\)
-        sec4 = self._make_section(right, 4, "4. 游戏与成品路径（严格锁定 E 盘）")
+        # Section 4: Game, Demo & Output Paths (Any Drive Supported)
+        sec4 = self._make_section(right, 4, "4. 游戏与成品输出路径（支持任意磁盘目录）")
 
         cs2_row = ctk.CTkFrame(sec4, fg_color="transparent")
         cs2_row.pack(fill="x", padx=12, pady=(4, 3))
@@ -728,7 +1011,7 @@ class AutoFragmovieApp(ctk.CTk):
         ).pack(side="right")
 
         out_row = ctk.CTkFrame(sec4, fg_color="transparent")
-        out_row.pack(fill="x", padx=12, pady=(3, 8))
+        out_row.pack(fill="x", padx=12, pady=(3, 4))
         ctk.CTkLabel(out_row, text="成品目录:", width=62, anchor="w", font=("Microsoft YaHei UI", 11), text_color=TEXT_MUTED).pack(side="left")
         self.var_output_dir = tk.StringVar(value=self.settings.get("output_dir", str(OUTPUTS_DIR)))
         ctk.CTkEntry(out_row, textvariable=self.var_output_dir, height=26, font=("Microsoft YaHei UI", 11)).pack(
@@ -744,6 +1027,17 @@ class AutoFragmovieApp(ctk.CTk):
             font=("Microsoft YaHei UI", 11, "bold"),
             command=self._open_output_folder,
         ).pack(side="right")
+
+        ctk.CTkButton(
+            sec4,
+            text="⚙ 配置各平台 Demo 录像存放路径 (常用 / 官匹 / 5E / 完美)",
+            height=27,
+            fg_color="#1E293B",
+            hover_color="#334155",
+            text_color=ACCENT_GOLD,
+            font=("Microsoft YaHei UI", 11),
+            command=lambda: self._open_path_setup_dialog(first_run=False),
+        ).pack(fill="x", padx=12, pady=(2, 8))
 
     def _make_section(self, parent, row: int, title: str):
         box = ctk.CTkFrame(parent, fg_color="#0B101A", corner_radius=8, border_width=1, border_color="#1E2C45")
@@ -858,7 +1152,7 @@ class AutoFragmovieApp(ctk.CTk):
             messagebox.showinfo("提示", "请先点击「🔍 联网搜歌」并在下拉框中选择要下载的曲目。")
             return
 
-        self.btn_dl_music.configure(state="disabled", text="正在下载至 E盘素材库...")
+        self.btn_dl_music.configure(state="disabled", text="正在下载至本地素材库...")
 
         def _worker():
             try:
@@ -911,10 +1205,11 @@ class AutoFragmovieApp(ctk.CTk):
         rep = get_disk_usage_report()
         used_gb = rep["total_bytes"] / (1024 ** 3)
         bud_gb = rep["budget_bytes"] / (1024 ** 3)
-        free_gb = rep["e_free_bytes"] / (1024 ** 3)
+        free_gb = rep["disk_free_bytes"] / (1024 ** 3)
+        drv = rep.get("drive_label") or "本地"
         ratio = min(1.0, rep["total_bytes"] / max(1, rep["budget_bytes"]))
         color = ACCENT_GREEN if ratio < 0.70 else (ACCENT_GOLD if ratio < 0.90 else ACCENT_RED)
-        self.lbl_quota.configure(text=f"E盘占用: {used_gb:.2f} / {bud_gb:.2f} GB (剩余 {free_gb:.1f} GB)")
+        self.lbl_quota.configure(text=f"工作区占用 ({drv}): {used_gb:.2f} / {bud_gb:.2f} GB (磁盘剩余 {free_gb:.1f} GB)")
         self.prog_quota.configure(progress_color=color)
         self.prog_quota.set(max(0.02, ratio))
 
@@ -926,13 +1221,38 @@ class AutoFragmovieApp(ctk.CTk):
         self.btn_preview_music.configure(text="▶ 试听选中曲目", fg_color="#1E293B")
         clean_temp_cache(keep_extracted_dem=False)
         self.refresh_disk_meter()
-        self._append_log("已清空 E:\\CS2_AutoFragmovie\\cache 下的所有临时解压与中间录制缓存（音乐素材库与成品保留）。")
+        self._append_log(f"已清空 {APP_ROOT / 'cache'} 下的所有临时解压与中间录制缓存（音乐素材库与成品保留）。")
 
     # ------------------------------------------------------------------
-    # Demo Browsing & Parsing
+    # Demo Path Setup & Browsing
     # ------------------------------------------------------------------
+    def _open_path_setup_dialog(self, first_run: bool = False):
+        DemoPathSetupDialog(self, first_run=first_run)
+
+    def _browse_platform_demo(self, key: str):
+        self.platform_dirs = get_effective_demo_dirs(self.settings)
+        pdir = self.platform_dirs.get(key)
+        if pdir and pdir.exists():
+            self._browse_demo(pdir)
+            return
+
+        plat_cn, setting_field = PLATFORM_META.get(key, ("该平台Demo目录", "custom_demo_dir"))
+        if messagebox.askyesno(
+            "请指定 Demo 存放目录",
+            f"尚未配置【{plat_cn}】（或先前配置的文件夹不存在）。\n\n是否现在手动选择并保存【{plat_cn}】？",
+        ):
+            chosen = filedialog.askdirectory(title=f"选择 {plat_cn}", initialdir=str(APP_ROOT))
+            if chosen:
+                self.settings[setting_field] = chosen
+                self.settings["paths_confirmed"] = True
+                save_settings(self.settings)
+                self.platform_dirs = get_effective_demo_dirs(self.settings)
+                self._append_log(f"✅ 已保存【{plat_cn}】: {chosen}")
+                self._browse_demo(Path(chosen))
+
     def _browse_demo(self, init_dir: Path | None):
-        start_dir = str(init_dir) if (init_dir and init_dir.exists()) else str(APP_ROOT)
+        fallback_dir = self.platform_dirs.get("custom") or APP_ROOT
+        start_dir = str(init_dir) if (init_dir and init_dir.exists()) else str(fallback_dir)
         fpath = filedialog.askopenfilename(
             title="选择 官匹 / 5E / 完美世界竞技平台 Demo 文件",
             initialdir=start_dir,
@@ -946,19 +1266,31 @@ class AutoFragmovieApp(ctk.CTk):
             self._start_parse_demo(Path(fpath))
 
     def _load_latest_platform_demo(self):
+        self.platform_dirs = get_effective_demo_dirs(self.settings)
+        configured_dirs = [p for p in self.platform_dirs.values() if p and p.exists()]
+        if not configured_dirs:
+            if messagebox.askyesno(
+                "请先确认 Demo 存放目录",
+                "你尚未配置任何 Demo 存放目录（常用目录 / 官匹 / 5E / 完美）。\n\n是否现在打开「⚙ 路径设置」指定你的 Demo 文件夹？",
+            ):
+                self._open_path_setup_dialog(first_run=False)
+            return
+
         candidates: list[Path] = []
         valid_suffixes = (".dem", ".zip", ".gz", ".bz2")
-        for _, pdir in self.platform_dirs.items():
-            if pdir and pdir.exists():
+        for pdir in configured_dirs:
+            try:
                 for f in pdir.iterdir():
                     if f.is_file() and f.name.lower().endswith(valid_suffixes) and not f.name.lower().endswith(".dem.info"):
                         if f.name.lower() == "auto_stage.dem":
                             continue
                         candidates.append(f)
+            except OSError:
+                continue
         if not candidates:
             messagebox.showinfo(
-                "未自动扫到缓存录像",
-                "未在默认 官匹(replays) / 5E / 完美 缓存目录中找到录像文件，请手动点击「选择文件」指定 Demo。",
+                "已配置目录中暂无录像",
+                "在你已配置的 Demo 目录中暂未找到 .dem / .zip / .gz / .bz2 录像文件。\n请点击「📂 选择文件」直接指定录像，或在「⚙ 路径设置」中核对目录。",
             )
             return
         newest = max(candidates, key=lambda p: p.stat().st_mtime)
@@ -1187,21 +1519,14 @@ class AutoFragmovieApp(ctk.CTk):
             self.var_cs2_root.set(d)
 
     def _open_output_folder(self):
-        out_p = Path(self.var_output_dir.get() or str(OUTPUTS_DIR))
-        if out_p.drive.upper() != "E:":
-            out_p = OUTPUTS_DIR
-            self.var_output_dir.set(str(out_p))
+        out_p = Path(self.var_output_dir.get().strip() or str(OUTPUTS_DIR))
         out_p.mkdir(parents=True, exist_ok=True)
         os.startfile(str(out_p))
 
     def _collect_and_save_settings(self) -> dict:
         out_dir = Path(self.var_output_dir.get().strip() or str(OUTPUTS_DIR))
-        if out_dir.drive.upper() != "E:":
-            messagebox.showwarning("磁盘约束保护", "按 8GB E盘专属规则，输出目录已自动锁定回 E:\\CS2_AutoFragmovie\\outputs")
-            out_dir = OUTPUTS_DIR
-            self.var_output_dir.set(str(out_dir))
-
-        cfg = {
+        cfg = dict(self.settings)
+        cfg.update({
             "cs2_root": self.var_cs2_root.get().strip(),
             "output_dir": str(out_dir),
             "export_mode": EXPORT_MODE_LABELS.get(self.var_export_mode.get(), "both"),
@@ -1215,7 +1540,7 @@ class AutoFragmovieApp(ctk.CTk):
             "bgm_volume": round(float(self.var_bgm_vol.get()), 2),
             "output_crf": 16,
             "auto_clean_cache": True,
-        }
+        })
         save_settings(cfg)
         self.settings = cfg
         return cfg
@@ -1251,8 +1576,8 @@ class AutoFragmovieApp(ctk.CTk):
         rep = get_disk_usage_report()
         if rep["total_bytes"] > MAX_BUDGET_BYTES * 0.92:
             messagebox.showwarning(
-                "E盘 8GB 配额接近上限",
-                "E:\\CS2_AutoFragmovie 当前已占用超过 7.3 GB，请先清理旧成品或点击右上角「清理缓存」。",
+                "工作区 8GB 配额接近上限",
+                f"{APP_ROOT} 当前已占用超过 7.3 GB，请先清理旧成品或点击右上角「清理缓存」。",
             )
             return
 

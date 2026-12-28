@@ -1,6 +1,6 @@
 """
 CS2 AutoFragmovie Desktop Launcher Entry Point.
-Enforces strict E:\\ temp/cache isolation before booting CustomTkinter GUI.
+Confines runtime temp/cache directories inside the local application folder before booting CustomTkinter GUI.
 """
 
 import sys
@@ -10,9 +10,9 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from core.config import enforce_e_drive_temp  # noqa: E402
+from core.config import enforce_workspace_temp  # noqa: E402
 
-enforce_e_drive_temp()
+enforce_workspace_temp()
 
 from ui.main_window import AutoFragmovieApp  # noqa: E402
 

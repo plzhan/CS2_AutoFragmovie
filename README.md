@@ -4,20 +4,20 @@
 
 ---
 
-## 🎬 实机全自动剪辑成品展示（零人工干预直出）
+## 🎬 平台使用教程与实机全自动成片展示（55秒速览）
 
-> 下方为软件对一场真实《荒漠迷城 (Mirage)》对局全自动解析、内录与踩点合成的 **4 段多杀总合集** 实机效果（涵盖 **退身位 180° 第三人称环绕无缝切入第一视角**、**主/敌双视角穿插 + 内部随机闪白与动态模糊急甩**、以及 **跨多杀之间的全图 3D 移步换境走廊穿梭**）：
+> 下方视频完整展示了 **CS2 高光自动剪辑器** 的 **三步极速上手操作流程**、**实机全自动导出的《炙热沙城 II (Dust2)》多杀合集效果**（含 **退身位 180° 第三人称环绕入眼**、**主/敌双视角穿插 + 内部随机闪白与动态模糊急甩**、**跨多杀全图 3D 移步换境** 与 **手枪局 1v3 五杀全爆头 ACE**）以及 **开源获取方式**：
 
 <p align="center">
-  <a href="docs/showcase_mirage_3k_4k_collection.mp4">
-    <img src="docs/showcase_preview.gif" width="100%" alt="CS2 AutoFragmovie 实机成品效果预览（点击查看 1080p60 完整有声视频）" />
+  <a href="docs/CS2_AutoFragmovie_tutorial_showcase.mp4">
+    <img src="docs/showcase_preview.gif" width="100%" alt="CS2 AutoFragmovie 平台使用教程与实机效果预览（点击观看 1080p60 完整有声视频）" />
   </a>
 </p>
 
 <p align="center">
-  <a href="docs/showcase_mirage_3k_4k_collection.mp4"><b>▶️ 点击观看 / 下载 1080p 60FPS 完整有声成品视频（仓库内直达 · 64秒全片）</b></a>
+  <a href="docs/CS2_AutoFragmovie_tutorial_showcase.mp4"><b>▶️ 点击观看 / 下载 1080p 60FPS《平台使用教程与实机效果展示》有声全片（仓库直达 · 55秒）</b></a>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <a href="https://github.com/plzhan/CS2_AutoFragmovie/releases/tag/v1.0.0"><b>💎 下载 176MB 原画高码率无损级母片（GitHub Release v1.0.0）</b></a>
+  <a href="https://github.com/plzhan/CS2_AutoFragmovie/releases/tag/v1.0.0"><b>💎 下载高码率原画版教程与成品视频（GitHub Release v1.0.0）</b></a>
 </p>
 
 ---
@@ -28,7 +28,8 @@
 
 只需导入一场 **Steam 官方匹配**、**5E 对战平台** 或 **完美世界竞技平台** 的比赛 Demo 文件（支持 `.dem` / `.zip` / `.gz` / `.dem.gz` / `.bz2`），软件即可在 **3~5 秒内** 解析整场三维坐标流与交火数据，自动筛选出全局或指定回合的 **三杀 (3K) / 四杀 (4K) / 五杀 (5K ACE)**，并无人值守地拉起便携版 **HLAE + CS2 引擎** 完成多机位内录、鼓点踩点、转场合成与战术 HUD 包装，直接输出职业赛事级 Fragmovie 成片。
 
-* **严格 E 盘空间隔离**：所有程序、便携组件、解压缓存、音乐素材库与成片输出均严格运行在 `E:\CS2_AutoFragmovie\` 目录内（默认配额上限 `<= 8.0 GB`，带实时容量仪表盘、全流程子任务进度条/耗时显示与任务结束自动清理缓存，绝不污染系统 C 盘）。
+* **任意磁盘便携部署 & 本地缓存自闭环**：支持克隆或解压至**任意盘符与路径**开箱即用；所有运行时临时解压、内录分镜、音乐素材库与成片输出默认均收敛在项目目录内（默认工作区配额监控 `8.0 GB`，支持自定义成品输出目录、全流程子任务实时进度条/耗时显示与任务结束自动清理缓存，不污染系统临时目录）。
+* **首次启动 Demo 路径确认向导**：首次打开软件会自动弹出 **「⚙ Demo 录像与 CS2 路径配置向导」**，引导用户明确指定自己的 **常用 Demo 目录 / Steam 官匹 / 5E / 完美平台录像目录**（亦支持一键扫描常见默认目录供参考核对），后续随时可通过主界面顶部 `⚙ 路径设置` 修改。
 * **全程静默无黑框闪烁**：底层采用 Win32 `CreateToolhelp32Snapshot` 内存进程快照与 `CREATE_NO_WINDOW` 隐藏管道通信，双击 `启动_CS2高光自动剪辑器.vbs` 即可纯净启动。
 
 ---
@@ -69,47 +70,64 @@
 1. **三源并发极速搜歌 (`~0.35s - 0.95s`)**：
    * **⚡ 国内极速音源**：直连国内高速 CDN（自动绕过本地海外代理开销，过滤 VIP 受限曲目），覆盖海量中文/俄系 Phonk、高燃踩点战歌、摇滚与电音；
    * **🌍 Hearthis.at API v2** + **🎵 Audius Open API**：全球免版权电音与独立音乐并发补充。
-2. **原生 `winmm.dll` 秒开后台试听 (`~0.12s`)**：无需弹出额外音乐播放器界面，选中曲目点击 `▶ 试听选中曲目` 即可毫秒级缓冲并在后台播放试听，点击 `⬇ 下载到本地并设为BGM` 永久存入 `E:\CS2_AutoFragmovie\music_library\`。
+2. **原生 `winmm.dll` 秒开后台试听 (`~0.12s`)**：无需弹出额外音乐播放器界面，选中曲目点击 `▶ 试听选中曲目` 即可毫秒级缓冲并在后台播放试听，点击 `⬇ 下载到本地并设为BGM` 永久存入项目内 `music_library/` 素材库。
 3. **自动高潮识别与爆头踩点混音**：
    * 对外部音乐进行双频段（低频底鼓 `35~170Hz` + 中高频军鼓瞬态 `1.2~6kHz`）光谱通量包络分析，自动定位全曲能量最高的副歌段落（Drop）作为起点；
    * 微调分镜前导时长将爆头击杀帧对齐至音乐重拍，叠加枪声侧链闪避（Sidechain Ducking）、808 重低音震击、1vN 残局低血量心跳声以及移步换境破风音效。
 
 ---
 
-## 五、项目目录结构 (`E:\CS2_AutoFragmovie`)
+## 五、环境部署与快速上手指南（Windows 10 / 11）
+
+### 1. 安装 Python 依赖
+克隆本仓库至任意磁盘目录后，建议使用 Python `3.10 ~ 3.12`（可使用虚拟环境 `.venv` 或 Conda）：
+
+```bash
+git clone https://github.com/plzhan/CS2_AutoFragmovie.git
+cd CS2_AutoFragmovie
+pip install -r requirements.txt
+```
+
+### 2. 放置便携版 HLAE 组件
+1. 前往 [HLAE 官方 Releases](https://github.com/advancedfx/advancedfx/releases) 下载最新便携包（如 `hlae_2_194_0.zip`），解压至项目目录下的 `tools/hlae/`（确保存在 `tools/hlae/HLAE.exe` 与 `tools/hlae/x64/AfxHookSource2.dll`）。
+2. **无需手动配置 FFmpeg**：软件在启动录制时会自动将 `imageio-ffmpeg` 内置的编码器路径绑定至 `tools/hlae/ffmpeg/ffmpeg.ini`，解压即用。
+
+### 3. 启动软件并确认 Demo 路径
+1. 确保 Steam 客户端已登录且 CS2 当前未在运行，双击 **`启动_CS2高光自动剪辑器.vbs`**（或执行 `python app.py`）。
+2. **首次启动时会自动弹出「⚙ Demo 录像与 CS2 路径配置向导」**：
+   * **个人常用 Demo 目录（推荐）**：指定你集中存放下载好的 `.dem` / `.zip` 录像的文件夹；
+   * **Steam 官匹录像目录**：一般为 `...\Counter-Strike Global Offensive\game\csgo\replays`；
+   * **5E 对战平台 Demo 目录**：可在 5E 客户端「设置 ➔ 录像管理」查看，或 `%APPDATA%\5E对战平台\demo`；
+   * **完美世界竞技平台 Demo 目录**：可在完美平台「设置 ➔ 录像路径」查看，或 `%APPDATA%\Wmpvp\demo`；
+   * 也可点击向导左下角 **「🔍 自动扫描本机常见默认路径填入」** 后核对并保存。
+3. **选择录像与导出**：通过顶部 `常用目录 / 官匹目录 / 5E目录 / 完美目录 / 选择文件` 载入录像 ➔ 勾选 3杀/4杀/5杀片段 ➔ 挑选或联网试听下载 BGM ➔ 点击右下角 **「🎬 开始全屏拉伸内录与剪辑」** 即可自动输出成片至 `outputs/`（或你指定的任意输出文件夹）。
+
+---
+
+## 六、项目目录结构
 
 ```text
-E:\CS2_AutoFragmovie\
-├── 启动_CS2高光自动剪辑器.vbs     # 无黑框静默桌面启动入口（双击运行）
-├── app.py                        # 程序主入口（强制锁定 E 盘临时目录）
-├── README.md                     # 项目架构与功能说明文档
-├── core\
-│   ├── config.py                 # Steam/CS2路径发现、客户端版本检测、配置备份还原、8GB配额监控
+CS2_AutoFragmovie/
+├── 启动_CS2高光自动剪辑器.vbs     # 自适应路径无黑框静默启动入口（自动识别 .venv / Conda / 系统 Python）
+├── app.py                        # 程序主入口（自动隔离临时缓存至项目内 cache/tmp）
+├── requirements.txt              # Python 运行环境依赖清单
+├── README.md                     # 项目架构、部署与使用说明文档
+├── core/
+│   ├── config.py                 # 自适应根目录、Steam/CS2路径发现、Demo路径持久化与8GB配额监控
 │   ├── demo_analyzer.py          # 三平台Demo解析、3K/4K/5K提取、全图3D足迹导航图与180°环绕安全探测
 │   ├── strategy_engine.py        # 180°环绕入眼、多杀内部随机闪白/动模衔接、跨多杀3D移步换境导演规划
 │   ├── hlae_runner.py            # HLAE+CS2全屏拉伸批量内录调度与C++ ConVar内存锁状态机
 │   ├── music_search.py           # 国内CDN+Hearthis+Audius三源并发极速搜歌、MCI后台试听与本地下载
 │   ├── audio_engine.py           # 鼓点检测、副歌定位、侧链闪避与808/心跳/破风音效合成
-│   ├── video_composer.py         # 时域补帧慢放、随机闪白/动模压制、跨多杀一镜连贯合集与ASS战术HUD渲染
+│   ├── video_composer.py         # 时域补帧慢放、随机转场压制、跨多杀连贯合集与实时子任务进度流
 │   └── map_data.py               # CS2主流比赛地图三维报点区域（Callouts）与高空机位库
-├── ui\
-│   ├── main_window.py            # CustomTkinter CS2战术暗黑电竞桌面界面
-│   └── assets\
+├── ui/
+│   ├── main_window.py            # CustomTkinter CS2战术界面与首次启动 Demo 路径配置向导
+│   └── assets/
 │       └── cs2_bg.jpg            # 定制 CS2 战术枪械/CT干员线稿背景底图
-├── tools\
-│   └── hlae\                     # 便携版 HLAE 引擎与 FFmpeg 编码管道配置
-├── music_library\                # 联网下载保存的本地永久 BGM 音乐素材库
-├── outputs\                      # 导出的独立分片与跨多杀总合集 MP4 成品目录
-└── cache\                        # 运行时解压、内录分镜与试听临时缓存（成片后自动回收）
+├── tools/
+│   └── hlae/                     # 便携版 HLAE 引擎与 FFmpeg 编码管道配置
+├── music_library/                # 联网下载保存的本地永久 BGM 音乐素材库
+├── outputs/                      # 默认成片导出目录（支持自定义至任意磁盘）
+└── cache/                        # 运行时解压、内录分镜与试听临时缓存（成片后自动回收）
 ```
-
----
-
-## 六、快速使用指南
-
-1. **启动软件**：确保 Steam 已登录且 CS2 未在运行，双击 `E:\CS2_AutoFragmovie\启动_CS2高光自动剪辑器.vbs`。
-2. **载入录像**：点击顶部 **「⚡ 载入最新对局」** 或分别点击 **「官匹目录 / 5E目录 / 完美目录 / 选择文件」** 导入 Demo，软件将在数秒内列出全场所有 **3杀 / 4杀 / 5杀** 回合。
-3. **选择输出模式**：
-   * 若勾选 **2 段及以上多杀** 并选择 **「合并为一条总合集 MP4」** 或 **「同时输出 (独立分片 + 合并总合集)」**，总合集将在不同多杀片段之间自动启用 **3D 移步换境** 跨图穿梭，而每段多杀内部采用 **180° 环绕切入第一人称 + 随机闪白/动态模糊** 快节奏剪辑。
-4. **挑选配乐（可选）**：在右侧第 3 栏点击 `Phonk` / `高燃踩点` 或输入歌名点 **「🔍 联网搜歌」** ➔ 点 **「▶ 试听选中曲目」** ➔ 满意后点 **「⬇ 下载到本地并设为BGM」**。
-5. **一键成片**：点击右下角金色按钮 **「🎬 开始全屏拉伸内录与剪辑」**，静待 CS2 自动全屏内录并退出后，即可在 `E:\CS2_AutoFragmovie\outputs` 获得最终成片。

@@ -826,8 +826,6 @@ def compose_export_pipeline(
 ) -> list[Path]:
     """Full post-production orchestrator supporting standalone per-round MP4s and 3D '移步换境' merged collections."""
     enforce_e_drive_temp()
-    if output_dir.drive.upper() != "E:":
-        output_dir = OUTPUTS_DIR
     output_dir.mkdir(parents=True, exist_ok=True)
 
     custom_bgm_bundle = None
@@ -972,9 +970,9 @@ def compose_export_pipeline(
 
     if auto_clean:
         if progress_cb:
-            progress_cb(0.99, "正在清理 E 盘中间录制素材与临时合成缓存...")
+            progress_cb(0.99, "正在清理工作区中间录制素材与临时合成缓存...")
         if log_cb:
-            log_cb("正在自动清理 E 盘中间录制素材与合成缓存（保持 8GB 空间配额清爽）...")
+            log_cb("正在自动清理工作区中间录制素材与合成缓存（保持 8GB 空间配额清爽）...")
         clean_temp_cache(keep_extracted_dem=True)
 
     if progress_cb:

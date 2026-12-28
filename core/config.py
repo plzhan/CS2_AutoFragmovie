@@ -4,13 +4,15 @@ import json
 import os
 import re
 import shutil
+import string
 import subprocess
 import tempfile
 import winreg
 from pathlib import Path
 
-# Strictly anchor all files, caches, and OS temp dirs to E:\CS2_AutoFragmovie
-APP_ROOT = Path(r"E:\CS2_AutoFragmovie")
+# Dynamically anchor all files, caches, and temp dirs to the portable project root directory
+# (Works out-of-the-box on any drive C:/D:/E:/F: where the user places or clones the repository)
+APP_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = APP_ROOT / "tools"
 HLAE_DIR = TOOLS_DIR / "hlae"
 CACHE_DIR = APP_ROOT / "cache"
@@ -23,13 +25,23 @@ MUSIC_LIB_DIR = APP_ROOT / "music_library"
 UI_ASSETS_DIR = APP_ROOT / "ui" / "assets"
 SETTINGS_FILE = APP_ROOT / "settings.json"
 
-MAX_BUDGET_BYTES = 8 * (1024 ** 3)  # 8.00 GB default budget on E:\
+MAX_BUDGET_BYTES = 8 * (1024 ** 3)  # 8.00 GB default workspace quota budget
 CREATE_NO_WINDOW = 0x08000000
 
 
-def enforce_e_drive_temp():
-    """Redirect process TEMP/TMP exclusively to E:\\CS2_AutoFragmovie\\cache\\tmp."""
-    for d in (TOOLS_DIR, CACHE_DIR, TMP_DIR, EXTRACTED_DIR, TAKES_DIR, POST_DIR, OUTPUTS_DIR, MUSIC_LIB_DIR, UI_ASSETS_DIR):
+def enforce_workspace_temp():
+    """Redirect process TEMP/TMP into `<APP_ROOT>/cache/tmp` so system C:\\ temp is never polluted."""
+    for d in (
+        TOOLS_DIR,
+        CACHE_DIR,
+        TMP_DIR,
+        EXTRACTED_DIR,
+        TAKES_DIR,
+        POST_DIR,
+        OUTPUTS_DIR,
+        MUSIC_LIB_DIR,
+        UI_ASSETS_DIR,
+    ):
         d.mkdir(parents=True, exist_ok=True)
     tmp_str = str(TMP_DIR)
     os.environ["TEMP"] = tmp_str
@@ -38,7 +50,9 @@ def enforce_e_drive_temp():
     tempfile.tempdir = tmp_str
 
 
-enforce_e_drive_temp()
+# Backwards-compatible alias
+enforce_e_drive_temp = enforce_workspace_temp
+enforce_workspace_temp()
 
 
 def hidden_subprocess_kwargs() -> dict:
@@ -91,31 +105,43 @@ def is_process_running_win32(exe_name: str = "cs2.exe") -> bool:
         kernel32.CloseHandle(snap)
 
 
+def _iter_existing_drives() -> list[str]:
+    drives = []
+    bitmask = ctypes.windll.kernel32.GetLogicalDrives()
+    for i, letter in enumerate(string.ascii_uppercase):
+        if bitmask & (1 << i):
+            drives.append(f"{letter}:\\")
+    return drives
+
+
 def discover_steam_root() -> Path | None:
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam") as k:
-            steam_path, _ = winreg.QueryValueEx(k, "InstallPath")
-            p = Path(steam_path)
-            if p.exists():
-                return p
-    except Exception:
-        pass
-    for c in (Path(r"E:\steam"), Path(r"D:\steam"), Path(r"C:\Program Files (x86)\Steam")):
-        if c.exists():
-            return c
+    for hive, subkey, val_name in (
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+    ):
+        try:
+            with winreg.OpenKey(hive, subkey) as k:
+                steam_path, _ = winreg.QueryValueEx(k, val_name)
+                p = Path(str(steam_path))
+                if p.exists():
+                    return p
+        except Exception:
+            pass
+
+    for drv in _iter_existing_drives():
+        for rel in ("Steam", "steam", r"Program Files (x86)\Steam", r"Program Files\Steam"):
+            c = Path(drv) / rel
+            if (c / "steam.exe").exists() or (c / "steamapps").exists():
+                return c
     return None
 
 
 def discover_cs2_root() -> Path | None:
-    """Locate Counter-Strike 2 installation root directory."""
-    candidates = [
-        Path(r"E:\steam\steamapps\common\Counter-Strike Global Offensive"),
-        Path(r"D:\steam\steamapps\common\Counter-Strike Global Offensive"),
-        Path(r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive"),
-    ]
+    """Locate Counter-Strike 2 installation root directory across any Steam library folder."""
+    candidates: list[Path] = []
     sp = discover_steam_root()
     if sp:
-        candidates.insert(0, sp / "steamapps" / "common" / "Counter-Strike Global Offensive")
+        candidates.append(sp / "steamapps" / "common" / "Counter-Strike Global Offensive")
         vdf = sp / "steamapps" / "libraryfolders.vdf"
         if vdf.exists():
             try:
@@ -129,9 +155,20 @@ def discover_cs2_root() -> Path | None:
                         lib = Path(parts[3].replace("\\\\", "\\"))
                         candidates.append(lib / "steamapps" / "common" / "Counter-Strike Global Offensive")
 
+    for drv in _iter_existing_drives():
+        for rel in (
+            r"SteamLibrary\steamapps\common\Counter-Strike Global Offensive",
+            r"steam\steamapps\common\Counter-Strike Global Offensive",
+            r"Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive",
+        ):
+            candidates.append(Path(drv) / rel)
+
     for c in candidates:
-        if (c / "game" / "bin" / "win64" / "cs2.exe").exists():
-            return c
+        try:
+            if (c / "game" / "bin" / "win64" / "cs2.exe").exists():
+                return c
+        except OSError:
+            continue
     return None
 
 
@@ -150,7 +187,7 @@ def detect_cs2_video_config() -> dict:
         pass
 
     video_txt: Path | None = None
-    if steam_root:
+    if steam_root and (steam_root / "userdata").exists():
         if active_uid > 0:
             cand = steam_root / "userdata" / str(active_uid) / "730" / "local" / "cfg" / "cs2_video.txt"
             if cand.exists():
@@ -201,40 +238,83 @@ def detect_cs2_video_config() -> dict:
     }
 
 
-def discover_platform_demo_dirs(cs2_root: Path | None = None) -> dict[str, Path | None]:
-    """Locate Steam Official Matchmaking (replays), 5E Arena, and Perfect World Arena demo directories."""
-    appdata = Path(os.environ.get("APPDATA", r"C:\Users\Greedi_Vic\AppData\Roaming"))
-    localapp = Path(os.environ.get("LOCALAPPDATA", r"C:\Users\Greedi_Vic\AppData\Local"))
+def auto_detect_platform_demo_dirs(cs2_root: Path | None = None) -> dict[str, Path | None]:
+    """
+    Reference-only scanner for common default Demo folders (Official replays / 5E / Perfect World)
+    to assist users inside the Path Setup Wizard when they click '自动扫描参考路径'.
+    """
+    home = Path.home()
+    appdata = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+    localapp = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
 
     c_root = cs2_root or discover_cs2_root()
-    official_candidates = []
+    official_candidates: list[Path] = []
     if c_root:
         official_candidates.append(c_root / "game" / "csgo" / "replays")
-        official_candidates.append(c_root / "game" / "csgo")
 
-    five_e_candidates = [
-        Path(r"E:\5edemo"),
-        appdata / "5E对战平台" / "demo",
-        Path(r"E:\5EDemocache"),
-        Path(r"P:\5EDemocache"),
-    ]
-    pw_candidates = [
+    five_e_candidates: list[Path] = [appdata / "5E对战平台" / "demo"]
+    for drv in _iter_existing_drives():
+        five_e_candidates.append(Path(drv) / "5edemo")
+        five_e_candidates.append(Path(drv) / "5EDemocache")
+        five_e_candidates.append(Path(drv) / "5EArena" / "demo")
+
+    pw_candidates: list[Path] = [
         appdata / "Wmpvp" / "demo",
         appdata / "Wmpvp" / "demos",
-        appdata / "wmpvp",
         localapp / "Wmpvp" / "demos",
-        localapp / "Wmpvp",
     ]
     for root in (appdata / "Wmpvp", localapp / "Wmpvp"):
-        if root.exists():
-            for sub in root.rglob("*demo*"):
-                if sub.is_dir():
-                    pw_candidates.insert(0, sub)
+        try:
+            if root.exists():
+                for sub in root.rglob("*demo*"):
+                    if sub.is_dir():
+                        pw_candidates.insert(0, sub)
+        except OSError:
+            pass
 
-    official = next((p for p in official_candidates if p.exists()), None)
-    five_e = next((p for p in five_e_candidates if p.exists()), None)
-    pw = next((p for p in pw_candidates if p.exists()), None)
-    return {"official": official, "5e": five_e, "pw": pw}
+    def _first_existing(cands: list[Path]) -> Path | None:
+        for p in cands:
+            try:
+                if p.exists() and p.is_dir():
+                    return p
+            except OSError:
+                continue
+        return None
+
+    return {
+        "official": _first_existing(official_candidates),
+        "5e": _first_existing(five_e_candidates),
+        "pw": _first_existing(pw_candidates),
+    }
+
+
+# Backwards-compatible alias
+discover_platform_demo_dirs = auto_detect_platform_demo_dirs
+
+
+def get_effective_demo_dirs(settings: dict) -> dict[str, Path | None]:
+    """
+    Returns user-confirmed Demo directories from `settings.json` ('custom', 'official', '5e', 'pw').
+    Only returns directories that are explicitly configured and currently exist on disk.
+    """
+    mapping = {
+        "custom": settings.get("custom_demo_dir", ""),
+        "official": settings.get("official_demo_dir", ""),
+        "5e": settings.get("five_e_demo_dir", ""),
+        "pw": settings.get("pw_demo_dir", ""),
+    }
+    out: dict[str, Path | None] = {}
+    for k, raw in mapping.items():
+        s = str(raw or "").strip()
+        if s:
+            p = Path(s)
+            try:
+                out[k] = p if (p.exists() and p.is_dir()) else None
+            except OSError:
+                out[k] = None
+        else:
+            out[k] = None
+    return out
 
 
 def detect_cs2_client_patch(cs2_root: Path | None = None) -> dict:
@@ -247,21 +327,29 @@ def detect_cs2_client_patch(cs2_root: Path | None = None) -> dict:
     version_date = ""
     if c_root:
         inf = c_root / "game" / "csgo" / "steam.inf"
-        if inf.exists():
-            txt = inf.read_text(encoding="utf-8", errors="ignore")
-            for line in txt.splitlines():
-                if line.startswith("PatchVersion="):
-                    patch_str = line.split("=", 1)[1].strip()
-                    digits = "".join(ch for ch in patch_str if ch.isdigit())
-                    if digits:
-                        patch_int = int(digits)
-                elif line.startswith("VersionDate="):
-                    version_date = line.split("=", 1)[1].strip()
+        try:
+            if inf.exists():
+                txt = inf.read_text(encoding="utf-8", errors="ignore")
+                for line in txt.splitlines():
+                    if line.startswith("PatchVersion="):
+                        patch_str = line.split("=", 1)[1].strip()
+                        digits = "".join(ch for ch in patch_str if ch.isdigit())
+                        if digits:
+                            patch_int = int(digits)
+                    elif line.startswith("VersionDate="):
+                        version_date = line.split("=", 1)[1].strip()
+        except OSError:
+            pass
     return {"patch_str": patch_str, "patch_int": patch_int, "version_date": version_date}
 
 
 DEFAULT_SETTINGS = {
-    "cs2_root": str(discover_cs2_root() or r"E:\steam\steamapps\common\Counter-Strike Global Offensive"),
+    "paths_confirmed": False,
+    "cs2_root": str(discover_cs2_root() or ""),
+    "custom_demo_dir": "",
+    "official_demo_dir": "",
+    "five_e_demo_dir": "",
+    "pw_demo_dir": "",
     "output_dir": str(OUTPUTS_DIR),
     "export_mode": "both",                      # "split" | "merge" | "both"
     "resolution_mode": "game_stretched_1080p",  # "game_stretched_1080p" | "game_native" | "force_1080p"
@@ -285,13 +373,14 @@ def load_settings() -> dict:
             cfg.update(saved)
         except Exception:
             pass
+    if not str(cfg.get("output_dir", "")).strip():
+        cfg["output_dir"] = str(OUTPUTS_DIR)
     return cfg
 
 
 def save_settings(cfg: dict):
-    out_p = Path(cfg.get("output_dir", str(OUTPUTS_DIR)))
-    if out_p.drive.upper() != "E:":
-        cfg["output_dir"] = str(OUTPUTS_DIR)
+    out_raw = str(cfg.get("output_dir", "")).strip()
+    cfg["output_dir"] = out_raw if out_raw else str(OUTPUTS_DIR)
     SETTINGS_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -321,15 +410,18 @@ def get_disk_usage_report() -> dict:
         if p.is_file()
     )
     total_b = cache_b + out_b + music_b + tools_b + code_b
-    e_usage = shutil.disk_usage("E:\\")
+    anchor = APP_ROOT.anchor or str(APP_ROOT)
+    disk_usage = shutil.disk_usage(anchor)
     return {
+        "drive_label": APP_ROOT.drive or "本地磁盘",
         "total_bytes": total_b,
         "cache_bytes": cache_b,
         "outputs_bytes": out_b,
         "tools_bytes": tools_b,
         "budget_bytes": MAX_BUDGET_BYTES,
         "remaining_budget_bytes": max(0, MAX_BUDGET_BYTES - total_b),
-        "e_free_bytes": e_usage.free,
+        "disk_free_bytes": disk_usage.free,
+        "e_free_bytes": disk_usage.free,
     }
 
 
@@ -341,4 +433,4 @@ def clean_temp_cache(keep_extracted_dem: bool = False):
     for t in targets:
         if t.exists():
             shutil.rmtree(t, ignore_errors=True)
-    enforce_e_drive_temp()
+    enforce_workspace_temp()

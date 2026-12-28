@@ -732,11 +732,35 @@ def run_hlae_batch_capture(
     cs2_exe = cs2_root / "game" / "bin" / "win64" / "cs2.exe"
 
     if not hlae_exe.exists() or not hook_dll.exists():
-        raise FileNotFoundError(f"未找到便携版 HLAE 组件: {hlae_exe}")
+        raise FileNotFoundError(
+            f"未找到便携版 HLAE 组件: {hlae_exe}\n请下载 HLAE 便携包并解压至项目的 tools/hlae/ 目录。"
+        )
     if not cs2_exe.exists():
-        raise FileNotFoundError(f"未找到 CS2 客户端可执行文件: {cs2_exe}")
+        raise FileNotFoundError(
+            f"未找到 CS2 客户端可执行文件: {cs2_exe}\n请点击主界面上方「⚙ 路径设置」指定正确的 Counter-Strike Global Offensive 根目录。"
+        )
     if is_cs2_running():
         raise RuntimeError("检测到 CS2 当前正在运行！请先关闭正在运行的 CS2 游戏客户端后再启动自动录制。")
+
+    # Automatically bind HLAE's ffmpeg.ini to imageio-ffmpeg's binary so new GitHub users need zero manual FFmpeg setup!
+    try:
+        import imageio_ffmpeg
+
+        ffmpeg_bin = Path(imageio_ffmpeg.get_ffmpeg_exe())
+        ffmpeg_ini = HLAE_DIR / "ffmpeg" / "ffmpeg.ini"
+        need_write_ini = True
+        if ffmpeg_ini.exists():
+            cur_ini = ffmpeg_ini.read_text(encoding="utf-8", errors="ignore")
+            for ln in cur_ini.splitlines():
+                if ln.strip().lower().startswith("path="):
+                    configured_p = Path(ln.split("=", 1)[1].strip())
+                    if configured_p.exists():
+                        need_write_ini = False
+        if need_write_ini and ffmpeg_bin.exists():
+            ffmpeg_ini.parent.mkdir(parents=True, exist_ok=True)
+            ffmpeg_ini.write_text(f"[Ffmpeg]\nPath={ffmpeg_bin}\n", encoding="utf-8")
+    except Exception:
+        pass
 
     if TAKES_DIR.exists():
         shutil.rmtree(TAKES_DIR, ignore_errors=True)
@@ -794,7 +818,7 @@ def run_hlae_batch_capture(
         try:
             os.link(dem_path, staged_dem)
             if log_cb:
-                log_cb("已在 E 盘通过 NTFS 硬链接挂载 Demo（零额外空间占用）。")
+                log_cb("已通过同盘 NTFS 硬链接极速挂载 Demo（零额外空间占用）。")
         except OSError:
             shutil.copy2(dem_path, staged_dem)
             if log_cb:

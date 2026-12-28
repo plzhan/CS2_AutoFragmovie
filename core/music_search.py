@@ -5,7 +5,7 @@ Multi-Source Ultra-Fast Music Search, Instant Native Preview Player & Local Mate
   2) Hearthis.at API v2 global electronic / Phonk / DnB catalog (direct 192kbps MP3 streams, no API key)
   3) Audius Open API decentralized indie / electronic catalog (no API key)
 - Plays / stops instant audio previews in background via Windows native winmm.dll MCI (zero extra popup window)
-- Downloads full MP3s directly into E:\\CS2_AutoFragmovie\\music_library\\ as permanent local BGM material.
+- Downloads full MP3s directly into `<APP_ROOT>/music_library/` as permanent local BGM material.
 """
 
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -307,8 +307,8 @@ def download_online_track(
     log_cb: Callable[[str], None] | None = None,
 ) -> Path:
     """
-    Download an OnlineTrack MP3 to E:\\CS2_AutoFragmovie\\music_library (permanent material)
-    or E:\\CS2_AutoFragmovie\\cache\\tmp (instant preview clip when max_bytes is set).
+    Download an OnlineTrack MP3 to `<APP_ROOT>/music_library` (permanent material)
+    or `<APP_ROOT>/cache/tmp` (instant preview clip when max_bytes is set).
     """
     enforce_e_drive_temp()
     safe_title = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", f"{track.title}_{track.artist}").strip("._ ")[:55]
