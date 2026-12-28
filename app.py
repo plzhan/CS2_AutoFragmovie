@@ -37,6 +37,7 @@ def _run_frozen_self_test() -> int:
         from scipy import signal
         from demoparser2 import DemoParser
         from core.config import hidden_subprocess_kwargs
+        from core.styles import ORDERED_STYLE_IDS, STYLE_TEMPLATES, DirectorConfig
         from ui.main_window import AutoFragmovieApp
 
         ff = Path(imageio_ffmpeg.get_ffmpeg_exe())
@@ -73,8 +74,13 @@ def _run_frozen_self_test() -> int:
                     deaths = dp.parse_event("player_death")
                     demo_info = f"{hdr.get('map_name', '?')} ({len(deaths)} deaths)"
 
-        # Verify CustomTkinter GUI + First-Run Setup Wizard instantiation inside frozen EXE
+        # Verify CustomTkinter GUI + 7 Style Templates + First-Run Setup Wizard inside frozen EXE
+        assert len(ORDERED_STYLE_IDS) == 7 and all(s in STYLE_TEMPLATES for s in ORDERED_STYLE_IDS)
+        _ = DirectorConfig.from_style_template("allstar_director_cut")
         app = AutoFragmovieApp()
+        for sid in ORDERED_STYLE_IDS:
+            app._on_select_style_template(sid, apply_preset_values=True)
+        app._on_select_style_template("classic_tactical", apply_preset_values=True)
         app.update_idletasks()
         app.update()
         app.after(450, app.destroy)
@@ -84,6 +90,7 @@ def _run_frozen_self_test() -> int:
             f"PASS\n"
             f"IS_FROZEN={IS_FROZEN}\n"
             f"APP_ROOT={APP_ROOT}\n"
+            f"STYLES_VERIFIED={len(ORDERED_STYLE_IDS)}\n"
             f"OPENSSL={ssl_ver}\n"
             f"FFMPEG={ff}\n"
             f"BG={bg.exists()} | ICO={ico.exists()} | HLAE={hlae.exists()}\n"

@@ -1,22 +1,17 @@
 """
-Zero-AI Deterministic Multi-POV, 120-Deg Vertical-Arc Orbit, Single-Take Inter-MultiKill '移步换境',
-and Finale Aerial Crane Pullback Strategy Planner.
+Zero-AI Deterministic Composable Multi-Style Fragmovie Strategy Planner (v2.0).
 
-Key Camera & Editing Architecture:
-  1) Opening Shot ('CAM_INTRO' / 'CAM_TRAIL'):
-     - Steps back 1 full body-length (~115-120u), sweeps a smooth 120-degree horizontal orbit (+/-60 deg -> +/-180 deg)
-       combined with a High-to-Low downward diving arc ('high_to_low') or Low-to-High upward rising arc ('low_to_high'),
-       gliding with zero terminal lag straight into the protagonist's First-Person POV!
-  2) Single-Take Inter-MultiKill Transition ('CAM_BRIDGE_ORBIT'):
-     - Immediately switches demo timeline to Multi-Kill B's pre-action ticks (~3.55s before 1st-person entry) so the
-       target protagonist is ALREADY alive and moving on the map during the flight!
-     - Flies collision-free across the map via MapWalkedNavGraph and blends C2-continuously in ONE UNBROKEN TAKE
-       directly onto the live moving protagonist's 120-degree vertical+horizontal arc and into their First-Person eyes!
-  3) Intra-MultiKill Transitions (inside a 3K / 4K / 5K):
-     - Randomly assigns internal transitions across Flash-White ('fadewhite') and Kinetic Motion-Blur Whips.
-  4) Finale Aerial Crane Pullback ('CAM_OUTRO_PULLBACK') + Fade to Pure Black:
-     - After the final kill ends, pulls the camera far back (~250u) and high up (~155u) into open space while keeping
-       the lens locked on the target protagonist, then smoothly fades out to a pure black screen.
+Supports 7 Director Style Templates and free modular combination of camera primitives:
+  - `CAM_TRAIL` ('orbit_120'): 1-body-back 120-deg High/Low vertical-arc orbit gliding into 1st-Person POV
+  - `CAM_MVP_SHOWCASE` ('mvp_low_angle'): 0.35x slow-motion knee-height upward hero gaze + rear-side 3D MVP plaque
+  - `CAM_GLOBAL_DROP` ('global_drop'): Ceiling-safe Spidercam global battlefield overview -> quintic dive into 1st-Person
+  - `CAM_OTS_TRACK` ('ots_track'): Over-the-shoulder tactical stealth tracking push -> 1st-Person POV
+  - `instant_pov`: Hard beat-cut straight into 1st-Person combat
+  - `CAM_DUEL_3P`: Third-person dual-framing gunfight camera framing protagonist firing & opponent dropping together
+  - `CAM_GLOBAL_OVERVIEW`: Mid-round tactical Spidercam battlefield cutaway across multi-enemy engagements
+  - `ENEMY` / `PLAYER`: High-pressure victim POV & protagonist 1st-person POV
+  - `CAM_BRIDGE_ORBIT`: Pre-time single-take 3D corridor fly-through across multi-kill rounds
+  - `CAM_OUTRO_PULLBACK`: Finale aerial crane pullback gazing down at protagonist + fade to pure black.
 """
 
 from dataclasses import dataclass, field
@@ -25,12 +20,17 @@ import random
 
 from .demo_analyzer import MapWalkedNavGraph, MultiKillHighlight
 from .map_data import MAP_DISPLAY_NAMES, select_arena_camera
+from .styles import DirectorConfig, STYLE_TEMPLATES
 
 
 @dataclass
 class HlaeTakeSpec:
     take_name: str
-    mode: str  # "POV" | "CAM_TRAIL" | "CAM_BRIDGE_ORBIT" | "CAM_OUTRO_PULLBACK" | "CAM_ARENA" | "CAM_FLYTHROUGH"
+    mode: str
+    # Supported modes:
+    #   "POV" | "CAM_TRAIL" | "CAM_MVP_SHOWCASE" | "CAM_GLOBAL_DROP" | "CAM_GLOBAL_OVERVIEW"
+    #   | "CAM_OTS_TRACK" | "CAM_DUEL_3P" | "CAM_BRIDGE_ORBIT" | "CAM_OUTRO_PULLBACK"
+    #   | "CAM_ARENA" | "CAM_FLYTHROUGH"
     steam_id: str
     player_name: str
     kill_tick: int
@@ -42,17 +42,25 @@ class HlaeTakeSpec:
     flythrough: dict | None = None
     orbit_cfg: dict | None = None
     outro_cfg: dict | None = None
+    mvp_cfg: dict | None = None
+    global_cfg: dict | None = None
+    duel_cfg: dict | None = None
+    show_deathnotices: bool = False
 
 
 @dataclass
 class EditSegmentSpec:
     seg_id: str
     take_name: str
-    kind: str  # "CAM_INTRO" | "CAM_BRIDGE_ORBIT" | "CAM_OUTRO" | "CLUTCH_CAM" | "ENEMY" | "PLAYER" | "PLAYER_FINALE"
+    kind: str
+    # Supported segment kinds:
+    #   "MVP_SHOWCASE" | "CAM_INTRO" | "CAM_GLOBAL_DROP" | "CAM_OTS_INTRO" | "CAM_GLOBAL_OVERVIEW"
+    #   | "DUEL_3P" | "CAM_BRIDGE_ORBIT" | "CAM_OUTRO" | "CLUTCH_CAM" | "ENEMY" | "PLAYER" | "PLAYER_FINALE"
     t_in_ticks_from_take_start: int
     t_out_ticks_from_take_start: int
     impact_ticks_from_take_start: list[int] = field(default_factory=list)
     slowmo_window: tuple[float, float, float] | None = None
+    uniform_speed: float = 1.0
     transition_out: str | None = "fadewhite"
     transition_dur: float = 0.14
     pov_title: str = ""
@@ -62,6 +70,9 @@ class EditSegmentSpec:
     hero_sub: str | None = None
     danger_alert: str | None = None
     heartbeat: bool = False
+    color_grade_id: str = "classic_vivid"
+    impact_flash_boost: float = 0.13
+    mvp_plaque_meta: dict | None = None
 
 
 @dataclass
@@ -70,7 +81,9 @@ class RoundEditPlan:
     takes: list[HlaeTakeSpec]
     segments: list[EditSegmentSpec]
     transition_summary: list[str] = field(default_factory=list)
+    camera_summary: list[str] = field(default_factory=list)
     p1_entry_tick: int = 0
+    style_id: str = "classic_tactical"
 
 
 @dataclass
@@ -114,7 +127,7 @@ WEAPON_CN = {
     "sg556": "SG553",
 }
 
-INTERNAL_TRANSITION_POOL: list[tuple[str, float, str, float]] = [
+DEFAULT_INTERNAL_TRANSITION_POOL: list[tuple[str, float, str, float]] = [
     ("fadewhite", 0.14, "高能闪白", 0.42),
     ("hblur", 0.15, "水平动态模糊", 0.24),
     ("whip_blur_left", 0.15, "左向动模急甩", 0.17),
@@ -122,15 +135,19 @@ INTERNAL_TRANSITION_POOL: list[tuple[str, float, str, float]] = [
 ]
 
 
-def _pick_random_internal_transition(rng: random.Random, history: list[str]) -> tuple[str, float, str]:
-    candidates = INTERNAL_TRANSITION_POOL
-    if len(history) >= 2 and history[-1] == history[-2]:
+def _pick_random_internal_transition(
+    rng: random.Random,
+    history: list[str],
+    pool: list[tuple[str, float, str, float]] | None = None,
+) -> tuple[str, float, str]:
+    candidates = list(pool) if pool else list(DEFAULT_INTERNAL_TRANSITION_POOL)
+    if len(history) >= 2 and history[-1] == history[-2] and len(candidates) > 1:
         filtered = [c for c in candidates if c[0] != history[-1]]
         if filtered:
             candidates = filtered
 
     total_w = sum(c[3] for c in candidates)
-    r = rng.uniform(0.0, total_w)
+    r = rng.uniform(0.0, max(1e-6, total_w))
     acc = 0.0
     for code, dur, label, w in candidates:
         acc += w
@@ -167,26 +184,115 @@ def qualifies_for_enemy_pov(kill: dict) -> bool:
     return False
 
 
+def qualifies_for_duel_3p(kill: dict) -> bool:
+    dcfg = kill.get("duel_3p_cfg")
+    if isinstance(dcfg, dict) and dcfg.get("qualifies"):
+        return True
+    return False
+
+
+def preview_highlight_camera_tags(
+    hl: MultiKillHighlight,
+    director_cfg: DirectorConfig,
+    is_match_mvp: bool = False,
+) -> str:
+    """Builds a human-friendly live preview string of the active camera recipe for UI highlight cards."""
+    parts: list[str] = []
+    if is_match_mvp and (director_cfg.enable_mvp_showcase or director_cfg.intro_mode == "mvp_low_angle"):
+        parts.append("🏆全场最佳仰拍慢镜+铭牌")
+    elif director_cfg.intro_mode == "mvp_low_angle":
+        parts.append("🏆英雄低机位仰拍")
+    elif director_cfg.intro_mode == "global_drop":
+        sky = (hl.global_cam_profile or {}).get("is_open_sky", True)
+        parts.append("🦅全局高空俯冲入眼" if sky else "🦅室内广角战术俯冲")
+    elif director_cfg.intro_mode == "ots_track":
+        parts.append("🎥越肩潜行推进")
+    elif director_cfg.intro_mode == "instant_pov":
+        parts.append("⚡零前奏瞬切主视角")
+    else:
+        parts.append("🎯120°高低弧入眼")
+
+    if director_cfg.enable_duel_3p:
+        duel_cnt = sum(1 for k in hl.kills if qualifies_for_duel_3p(k))
+        if duel_cnt > 0:
+            use_cnt = min(duel_cnt, max(1, director_cfg.max_duel_3p_per_round))
+            parts.append(f"⚔️对枪3P同框×{use_cnt}")
+
+    if director_cfg.enable_global_overview and director_cfg.intro_mode != "global_drop":
+        parts.append("🦅全局战场态势")
+
+    if director_cfg.enable_enemy_pov:
+        epov_cnt = sum(1 for k in hl.kills if qualifies_for_enemy_pov(k))
+        if epov_cnt > 0:
+            parts.append(f"👁敌方POV×{epov_cnt}")
+
+    if director_cfg.enable_outro_pullback:
+        parts.append("🌅高空拉升收尾")
+    return " + ".join(parts)
+
+
+def _build_mvp_plaque_metadata(hl: MultiKillHighlight, is_match_mvp: bool = True) -> dict:
+    map_cn = MAP_DISPLAY_NAMES.get(hl.map_name.lower(), hl.map_name.upper())
+    wpns = " / ".join(fmt_weapon(w) for w in hl.weapons[:2]) or "主战武器"
+    k_tier = {3: "三杀爆发 3K", 4: "四杀统治 4K", 5: "五杀封神 ACE"}.get(hl.kill_count, f"{hl.kill_count}杀高光")
+    first_loc = next((k["callout"] for k in hl.kills if k.get("callout")), "核心战区")
+    rating = "SSS+" if hl.kill_count >= 5 else ("SSS" if (hl.kill_count == 4 or hl.is_clutch) else "SS")
+    return {
+        "header_cn": "全场最佳  //  PLAY OF THE MATCH" if is_match_mvp else "本局高光主角  //  ROUND MVP",
+        "player_name": hl.player_name,
+        "team_side": hl.team_side,
+        "team_cn": "CT · 反恐精英" if hl.team_side == "CT" else "T · 恐怖分子",
+        "weapons_label": wpns,
+        "primary_weapon_raw": hl.weapons[0] if hl.weapons else "ak47",
+        "round_label": f"第 {hl.round_num:02d} 回合{' · 手枪局' if hl.is_pistol_round else ''}  |  {k_tier}",
+        "stats_label": f"爆头率 {hl.hs_rate_str}" + (f"  |  1v{hl.clutch_v_count} 残局逆转" if hl.is_clutch and hl.clutch_v_count >= 2 else ""),
+        "arena_label": f"{map_cn} · {first_loc}",
+        "rating": rating,
+        "score": int(round(hl.score)),
+    }
+
+
 def build_round_edit_plan(
     hl: MultiKillHighlight,
     prefix: str,
     enable_enemy_pov: bool = True,
     enable_3d_cam: bool = True,
     slowmo_factor: float = 0.48,
+    director_cfg: DirectorConfig | None = None,
+    nav_graph: MapWalkedNavGraph | None = None,
+    is_match_mvp: bool = False,
     rng_seed: int | None = None,
 ) -> RoundEditPlan:
     """
-    Generates HLAE TakeList & Edit Storyboard for a single 3K / 4K / 5K round:
-    - Opening 3D 1-body-back 120-deg Vertical-Arc Orbit ('high_to_low' or 'low_to_high') gliding into 1st-Person POV
-    - Randomized internal Flash-White & Kinetic Motion-Blur cuts
-    - Finale Aerial Crane Pullback ('CAM_OUTRO_PULLBACK') gazing at the target before fading out to black.
+    Generates HLAE TakeList & Edit Storyboard for a single 3K / 4K / 5K round under any DirectorConfig
+    (preserving 100% backward compatibility when `director_cfg` is omitted).
     """
+    if director_cfg is None:
+        dcfg = DirectorConfig.from_style_template("classic_tactical")
+        dcfg.enable_enemy_pov = bool(enable_enemy_pov)
+        dcfg.slowmo_factor = float(slowmo_factor)
+        if not enable_3d_cam:
+            dcfg.intro_mode = "instant_pov"
+            dcfg.enable_inter_bridge = False
+            dcfg.enable_outro_pullback = False
+            dcfg.enable_mvp_showcase = False
+            dcfg.enable_duel_3p = False
+            dcfg.enable_global_overview = False
+    else:
+        dcfg = director_cfg
+
     rng = random.Random(rng_seed) if rng_seed is not None else random.SystemRandom()
     tr = hl.tickrate
     s_ticks = lambda sec: int(round(sec * tr))
     kills = hl.kills
     n_kills = len(kills)
 
+    slow_val = float(dcfg.slowmo_factor)
+    grade_id = dcfg.color_grade_id
+    flash_boost = float(dcfg.impact_flash_boost)
+    t_pool = list(dcfg.transition_pool) if dcfg.transition_pool else list(DEFAULT_INTERNAL_TRANSITION_POOL)
+
+    # 1) Cluster kills by style-specific cluster_gap_sec
     clusters: list[list[dict]] = []
     for k in kills:
         if not clusters:
@@ -194,19 +300,20 @@ def build_round_edit_plan(
         else:
             prev_k = clusters[-1][-1]
             dt = (k["tick"] - prev_k["tick"]) / tr
-            if dt <= 3.30:
+            if dt <= dcfg.cluster_gap_sec:
                 clusters[-1].append(k)
             else:
                 clusters.append([k])
 
+    # 2) Protagonist 1st-Person POV takes per cluster
     player_takes: list[HlaeTakeSpec] = []
     for c_idx, cl in enumerate(clusters):
         t_name = f"{prefix}_plz_c{c_idx + 1}"
         first_kt = cl[0]["tick"]
         last_kt = cl[-1]["tick"]
         is_finale_cluster = c_idx == len(clusters) - 1
-        start_t = max(hl.round_start_tick + 32, max(hl.round_freeze_tick - s_ticks(0.5), first_kt - s_ticks(2.25)))
-        end_t = last_kt + s_ticks(2.45 if is_finale_cluster else 1.45)
+        start_t = max(hl.round_start_tick + 32, max(hl.round_freeze_tick - s_ticks(0.5), first_kt - s_ticks(2.35)))
+        end_t = last_kt + s_ticks(2.50 if is_finale_cluster else 1.50)
         goto_t = max(hl.round_start_tick + 32, start_t - s_ticks(3.5)) if c_idx == 0 else None
 
         player_takes.append(
@@ -223,12 +330,49 @@ def build_round_edit_plan(
             )
         )
 
+    # 3) Select top Third-Person Duel ('CAM_DUEL_3P') kills first so Enemy POV & Duel 3P complement rather than collide
+    duel_takes: list[HlaeTakeSpec] = []
+    kill_idx_to_duel_take: dict[int, HlaeTakeSpec] = {}
+    if dcfg.enable_duel_3p:
+        qual_duels = [k for k in kills if qualifies_for_duel_3p(k)]
+        qual_duels.sort(key=lambda x: float((x.get("duel_3p_cfg") or {}).get("score", 0.0)), reverse=True)
+        max_d = max(1, int(dcfg.max_duel_3p_per_round))
+        chosen_duels = qual_duels[:max_d]
+        for dk in sorted(chosen_duels, key=lambda x: x["kill_index"]):
+            ki = dk["kill_index"]
+            kt = dk["tick"]
+            dt_name = f"{prefix}_duel3p_k{ki}"
+            st = max(hl.round_start_tick + 36, kt - s_ticks(1.75))
+            et = kt + s_ticks(1.35)
+            gt = max(hl.round_start_tick + 28, st - s_ticks(2.4))
+            d_cfg = dict(dk.get("duel_3p_cfg") or {})
+            d_cfg["kill_tick"] = int(kt)
+            dspec = HlaeTakeSpec(
+                take_name=dt_name,
+                mode="CAM_DUEL_3P",
+                steam_id=dk["victim_steamid"],
+                player_name=dk["victim_name"],
+                kill_tick=kt,
+                goto_tick=gt,
+                start_tick=st,
+                end_tick=et,
+                clear_deathmsg=(ki == 1),
+                duel_cfg=d_cfg,
+                show_deathnotices=True,
+            )
+            duel_takes.append(dspec)
+            kill_idx_to_duel_take[ki] = dspec
+
+    # 4) Enemy 1st-Person Victim POV takes (on kills not already featured as Duel 3P, unless phonk rapid counter-cut)
     enemy_takes: list[HlaeTakeSpec] = []
     kill_idx_to_enemy_take: dict[int, HlaeTakeSpec] = {}
-    if enable_enemy_pov:
+    has_non_pov_intro = dcfg.intro_mode != "instant_pov" or dcfg.enable_mvp_showcase
+    if dcfg.enable_enemy_pov:
         for k in kills:
             ki = k["kill_index"]
-            if enable_3d_cam and ki == 1:
+            if has_non_pov_intro and ki == 1:
+                continue
+            if ki in kill_idx_to_duel_take and dcfg.style_id != "allstar_director_cut":
                 continue
             if qualifies_for_enemy_pov(k):
                 kt = k["tick"]
@@ -250,18 +394,134 @@ def build_round_edit_plan(
                 enemy_takes.append(espec)
                 kill_idx_to_enemy_take[ki] = espec
 
+    # 5) 3D Camera Takes: MVP Showcase, Opening Intro, Mid-Round Global Overview, Clutch Cam, Finale Pullback
     cam_takes: list[HlaeTakeSpec] = []
+    mvp_cam_take: HlaeTakeSpec | None = None
     intro_cam_take: HlaeTakeSpec | None = None
+    mid_global_take: HlaeTakeSpec | None = None
+    mid_global_before_cluster: int = -1
     outro_cam_take: HlaeTakeSpec | None = None
     clutch_cam_take: HlaeTakeSpec | None = None
 
     k1_tick = kills[0]["tick"]
     last_kill_tick = kills[-1]["tick"]
-    p1_entry_tick = max(player_takes[0].start_tick + s_ticks(0.18), k1_tick - s_ticks(1.08))
+    lead_sec = 0.86 if dcfg.intro_mode == "instant_pov" else 1.08
+    p1_entry_tick = max(player_takes[0].start_tick + s_ticks(0.16), k1_tick - s_ticks(lead_sec))
     outro_handover_tick = last_kill_tick + s_ticks(1.08)
+    cam_summary: list[str] = []
 
-    if enable_3d_cam:
-        # 1) Opening 120-degree Vertical-Arc Orbit ('high_to_low' diving arc or 'low_to_high' rising arc)
+    # 5a) Play-of-the-Match / Round MVP Low-Angle Upward Slow-Mo Showcase ('CAM_MVP_SHOWCASE')
+    want_mvp_here = (dcfg.intro_mode == "mvp_low_angle") or (dcfg.enable_mvp_showcase and is_match_mvp)
+    if want_mvp_here:
+        mvp_prof = dict(hl.mvp_profile or {
+            "mvp_side": 1,
+            "start_radius": 78.0,
+            "end_radius": 64.0,
+            "start_angle_deg": 35.0,
+            "end_angle_deg": 50.0,
+            "z_offset_from_eye": -31.0,
+            "look_z_offset_from_eye": -7.0,
+            "framing_yaw_shift_deg": -14.2,
+        })
+        # Capture ~1.14s of live pre-combat movement -> stretched at 0.35x into ~3.25s slow-mo hero reveal!
+        mvp_end_t = max(hl.round_start_tick + 90, p1_entry_tick - s_ticks(0.12))
+        mvp_start_t = max(hl.round_start_tick + 36, mvp_end_t - s_ticks(1.16))
+        if mvp_end_t - mvp_start_t < s_ticks(0.85):
+            mvp_end_t = min(k1_tick - s_ticks(0.25), mvp_start_t + s_ticks(1.00))
+        m_st = max(hl.round_start_tick + 28, mvp_start_t - s_ticks(0.14))
+        m_et = mvp_end_t + s_ticks(0.14)
+        m_gt = max(hl.round_start_tick + 20, m_st - s_ticks(2.3))
+        mvp_prof["mvp_start_tick"] = int(mvp_start_t)
+        mvp_prof["mvp_end_tick"] = int(mvp_end_t)
+
+        mvp_cam_take = HlaeTakeSpec(
+            take_name=f"{prefix}_cam_mvp",
+            mode="CAM_MVP_SHOWCASE",
+            steam_id=hl.player_steamid,
+            player_name=hl.player_name,
+            kill_tick=k1_tick,
+            goto_tick=m_gt,
+            start_tick=m_st,
+            end_tick=m_et,
+            clear_deathmsg=True,
+            mvp_cfg=mvp_prof,
+        )
+        cam_takes.append(mvp_cam_take)
+        cam_summary.append("🏆全场最佳低机位仰拍慢镜")
+
+    # 5b) Opening Camera Primitive (when intro_mode is orbit_120, global_drop, or ots_track)
+    eff_intro = dcfg.intro_mode
+    if eff_intro == "mvp_low_angle":
+        # mvp_cam_take above serves as the opening shot directly
+        pass
+    elif eff_intro == "global_drop":
+        drop_dur_sec = 2.35
+        dr_st = max(hl.round_start_tick + 40, p1_entry_tick - s_ticks(drop_dur_sec))
+        dr_et = p1_entry_tick
+        if dr_et - dr_st < s_ticks(1.50):
+            dr_et = min(k1_tick - s_ticks(0.40), dr_st + s_ticks(1.75))
+            p1_entry_tick = max(player_takes[0].start_tick, dr_et)
+        c_st = max(hl.round_start_tick + 30, dr_st - s_ticks(0.15))
+        c_et = dr_et + s_ticks(0.15)
+        c_gt = max(hl.round_start_tick + 22, c_st - s_ticks(2.4))
+
+        g_prof = dict(hl.global_cam_profile or {
+            "is_open_sky": True,
+            "start_pos": [hl.opening_pos[0] - 180.0, hl.opening_pos[1] - 180.0, hl.opening_pos[2] + 165.0],
+            "pan_pos": [hl.opening_pos[0] - 140.0, hl.opening_pos[1] - 150.0, hl.opening_pos[2] + 150.0],
+            "focus_look": [hl.opening_pos[0], hl.opening_pos[1], hl.opening_pos[2] - 16.0],
+            "fov": 88.0,
+        })
+        g_prof["drop_start_tick"] = int(dr_st)
+        g_prof["drop_end_tick"] = int(dr_et)
+        intro_cam_take = HlaeTakeSpec(
+            take_name=f"{prefix}_cam_intro",
+            mode="CAM_GLOBAL_DROP",
+            steam_id=hl.player_steamid,
+            player_name=hl.player_name,
+            kill_tick=k1_tick,
+            goto_tick=c_gt,
+            start_tick=c_st,
+            end_tick=c_et,
+            clear_deathmsg=True,
+            global_cfg=g_prof,
+        )
+        cam_takes.append(intro_cam_take)
+        cam_summary.append("🦅全局鸟瞰俯冲入眼")
+
+    elif eff_intro == "ots_track":
+        ots_dur_sec = 1.85
+        ot_st = max(hl.round_start_tick + 40, p1_entry_tick - s_ticks(ots_dur_sec))
+        ot_et = p1_entry_tick
+        if ot_et - ot_st < s_ticks(1.25):
+            ot_et = min(k1_tick - s_ticks(0.40), ot_st + s_ticks(1.45))
+            p1_entry_tick = max(player_takes[0].start_tick, ot_et)
+        c_st = max(hl.round_start_tick + 30, ot_st - s_ticks(0.14))
+        c_et = ot_et + s_ticks(0.14)
+        c_gt = max(hl.round_start_tick + 22, c_st - s_ticks(2.3))
+
+        prof = hl.orbit_profile or {"orbit_dir": 1}
+        ots_cfg = {
+            "shoulder_dir": int(prof.get("orbit_dir", 1)),
+            "ots_start_tick": int(ot_st),
+            "ots_end_tick": int(ot_et),
+        }
+        intro_cam_take = HlaeTakeSpec(
+            take_name=f"{prefix}_cam_intro",
+            mode="CAM_OTS_TRACK",
+            steam_id=hl.player_steamid,
+            player_name=hl.player_name,
+            kill_tick=k1_tick,
+            goto_tick=c_gt,
+            start_tick=c_st,
+            end_tick=c_et,
+            clear_deathmsg=True,
+            orbit_cfg=ots_cfg,
+        )
+        cam_takes.append(intro_cam_take)
+        cam_summary.append("🎥越肩潜行推进")
+
+    elif eff_intro == "orbit_120":
         orbit_dur_sec = 2.25
         orb_st = max(hl.round_start_tick + 40, p1_entry_tick - s_ticks(orbit_dur_sec))
         orb_et = p1_entry_tick
@@ -296,33 +556,106 @@ def build_round_edit_plan(
             orbit_cfg=orbit_cfg,
         )
         cam_takes.append(intro_cam_take)
+        cam_summary.append("🎯120°高低弧入眼")
+    else:
+        cam_summary.append("⚡零前奏瞬切主视角")
 
-        # 2) Optional 3D Clutch Arena Alert Camera only on genuine 1v2+ clutch turning point
-        if hl.is_clutch and hl.clutch_v_count >= 2 and hl.last_teammate_death:
-            ctick = hl.clutch_start_tick
-            post_clutch_kills = [k for k in kills if k["tick"] > ctick and k["kill_index"] > 1]
-            if post_clutch_kills:
-                lad = hl.last_teammate_death
-                arena = select_arena_camera(hl.map_name, lad["X"], lad["Y"])
-                if arena:
-                    cl_st = max(hl.round_freeze_tick, ctick - s_ticks(0.60))
-                    cl_et = ctick + s_ticks(1.65)
-                    cl_gt = max(hl.round_start_tick + 32, cl_st - s_ticks(2.2))
-                    clutch_cam_take = HlaeTakeSpec(
-                        take_name=f"{prefix}_cam_clutch",
-                        mode="CAM_ARENA",
-                        steam_id=hl.player_steamid,
-                        player_name=hl.player_name,
-                        kill_tick=ctick,
-                        goto_tick=cl_gt,
-                        start_tick=cl_st,
-                        end_tick=cl_et,
-                        clear_deathmsg=True,
-                        arena_cam=arena,
-                    )
-                    cam_takes.append(clutch_cam_take)
+    # 5c) Mid-Round Global Battlefield Overview ('CAM_GLOBAL_OVERVIEW') when enabled
+    if dcfg.enable_global_overview:
+        if len(clusters) >= 2:
+            mid_global_before_cluster = 1
+            cl2 = clusters[1]
+            c2_k0 = cl2[0]
+            c2_atk_eye = (c2_k0["attacker_pos"][0], c2_k0["attacker_pos"][1], c2_k0["attacker_pos"][2] + 64.0)
+            c2_pts = [c2_atk_eye]
+            for ck in cl2:
+                c2_pts.append((ck["victim_pos"][0], ck["victim_pos"][1], ck["victim_pos"][2] + 64.0))
+            if nav_graph is not None:
+                mid_g_prof = nav_graph.compute_safe_global_camera(
+                    anchor_eye_pos=c2_atk_eye,
+                    anchor_yaw_deg=c2_k0["attacker_angles"][1],
+                    combat_points=c2_pts,
+                    primary_callout=c2_k0.get("callout", ""),
+                )
+            else:
+                mid_g_prof = dict(hl.global_cam_profile or {})
+            g_end_t = max(hl.round_start_tick + 64, c2_k0["tick"] - s_ticks(0.92))
+            g_start_t = max(clusters[0][-1]["tick"] + s_ticks(0.25), g_end_t - s_ticks(1.42))
+            if g_end_t - g_start_t >= s_ticks(0.75):
+                mg_st = max(hl.round_start_tick + 32, g_start_t - s_ticks(0.12))
+                mg_et = g_end_t + s_ticks(0.12)
+                mg_gt = max(hl.round_start_tick + 24, mg_st - s_ticks(2.2))
+                mid_g_prof = dict(mid_g_prof)
+                mid_g_prof["overview_start_tick"] = int(g_start_t)
+                mid_g_prof["overview_end_tick"] = int(g_end_t)
+                mid_global_take = HlaeTakeSpec(
+                    take_name=f"{prefix}_cam_global_mid",
+                    mode="CAM_GLOBAL_OVERVIEW",
+                    steam_id=hl.player_steamid,
+                    player_name=hl.player_name,
+                    kill_tick=c2_k0["tick"],
+                    goto_tick=mg_gt,
+                    start_tick=mg_st,
+                    end_tick=mg_et,
+                    clear_deathmsg=False,
+                    global_cfg=mid_g_prof,
+                )
+                cam_takes.append(mid_global_take)
+                cam_summary.append("🦅中场全局战场俯瞰")
+        elif eff_intro != "global_drop":
+            # Single tight cluster, but user explicitly enabled Global Overview alongside non-global intro:
+            # Place a concise 1.35s global battlefield establishing shot right before the opening intro/action!
+            mid_global_before_cluster = 0
+            g_end_t = max(hl.round_start_tick + 70, p1_entry_tick - s_ticks(0.20))
+            g_start_t = max(hl.round_start_tick + 36, g_end_t - s_ticks(1.35))
+            mg_st = max(hl.round_start_tick + 28, g_start_t - s_ticks(0.12))
+            mg_et = g_end_t + s_ticks(0.12)
+            mg_gt = max(hl.round_start_tick + 20, mg_st - s_ticks(2.2))
+            mid_g_prof = dict(hl.global_cam_profile or {})
+            mid_g_prof["overview_start_tick"] = int(g_start_t)
+            mid_g_prof["overview_end_tick"] = int(g_end_t)
+            mid_global_take = HlaeTakeSpec(
+                take_name=f"{prefix}_cam_global_est",
+                mode="CAM_GLOBAL_OVERVIEW",
+                steam_id=hl.player_steamid,
+                player_name=hl.player_name,
+                kill_tick=k1_tick,
+                goto_tick=mg_gt,
+                start_tick=mg_st,
+                end_tick=mg_et,
+                clear_deathmsg=True,
+                global_cfg=mid_g_prof,
+            )
+            cam_takes.append(mid_global_take)
+            cam_summary.append("🦅战前全局战场俯瞰")
 
-        # 3) Finale Aerial Crane Pullback ('CAM_OUTRO_PULLBACK') gazing down at the target protagonist
+    # 5d) 1vN Clutch Arena Alert Camera
+    if dcfg.has_any_3d_cam and hl.is_clutch and hl.clutch_v_count >= 2 and hl.last_teammate_death:
+        ctick = hl.clutch_start_tick
+        post_clutch_kills = [k for k in kills if k["tick"] > ctick and k["kill_index"] > 1]
+        if post_clutch_kills:
+            lad = hl.last_teammate_death
+            arena = select_arena_camera(hl.map_name, lad["X"], lad["Y"])
+            if arena:
+                cl_st = max(hl.round_freeze_tick, ctick - s_ticks(0.60))
+                cl_et = ctick + s_ticks(1.65)
+                cl_gt = max(hl.round_start_tick + 32, cl_st - s_ticks(2.2))
+                clutch_cam_take = HlaeTakeSpec(
+                    take_name=f"{prefix}_cam_clutch",
+                    mode="CAM_ARENA",
+                    steam_id=hl.player_steamid,
+                    player_name=hl.player_name,
+                    kill_tick=ctick,
+                    goto_tick=cl_gt,
+                    start_tick=cl_st,
+                    end_tick=cl_et,
+                    clear_deathmsg=True,
+                    arena_cam=arena,
+                )
+                cam_takes.append(clutch_cam_take)
+
+    # 5e) Finale Aerial Crane Pullback ('CAM_OUTRO_PULLBACK')
+    if dcfg.enable_outro_pullback:
         oprof = hl.outro_profile or {"pull_yaw": 0.0, "pull_dist": 220.0, "pull_height": 145.0}
         out_st = outro_handover_tick - s_ticks(0.14)
         out_et = outro_handover_tick + s_ticks(2.60)
@@ -348,7 +681,12 @@ def build_round_edit_plan(
         )
         cam_takes.append(outro_cam_take)
 
-    # Assemble Storyboard Segments
+    if duel_takes:
+        cam_summary.append(f"⚔️对枪第三视角×{len(duel_takes)}")
+    if enemy_takes:
+        cam_summary.append(f"👁敌方视角×{len(enemy_takes)}")
+
+    # 6) Assemble Storyboard Segments
     segments: list[EditSegmentSpec] = []
     trans_history: list[str] = []
     trans_summary: list[str] = []
@@ -357,28 +695,118 @@ def build_round_edit_plan(
     k_title_cn = {3: "三杀集锦 TRIPLE KILL", 4: "四杀集锦 QUADRA KILL", 5: "五杀封神 ACE"}.get(
         hl.kill_count, f"{hl.kill_count}杀高光"
     )
+    r_tag = f"第 {hl.round_num} 回合{'手枪局' if hl.is_pistol_round else ''}"
+    loc0 = kills[0]["callout"]
 
-    if intro_cam_take is not None and intro_cam_take.orbit_cfg is not None:
-        oc = intro_cam_take.orbit_cfg
-        in_rel = max(0, oc["orbit_start_tick"] - intro_cam_take.start_tick)
-        out_rel = max(in_rel + s_ticks(1.3), oc["orbit_end_tick"] - intro_cam_take.start_tick + s_ticks(0.08))
-        r_tag = f"第 {hl.round_num} 回合{'手枪局' if hl.is_pistol_round else ''}"
-        loc0 = kills[0]["callout"]
-        arc_cn = "高位俯冲弧" if oc.get("arc_mode") == "high_to_low" else "低位掠升弧"
+    # 6a) Optional Opening MVP Low-Angle Slow-Mo Showcase Segment
+    if mvp_cam_take is not None and mvp_cam_take.mvp_cfg is not None:
+        mc = mvp_cam_take.mvp_cfg
+        in_rel = max(0, mc["mvp_start_tick"] - mvp_cam_take.start_tick)
+        out_rel = max(in_rel + s_ticks(0.85), mc["mvp_end_tick"] - mvp_cam_take.start_tick)
+        plaque_meta = _build_mvp_plaque_metadata(hl, is_match_mvp=is_match_mvp or (dcfg.intro_mode == "mvp_low_angle"))
+        mvp_trans = "zoomin" if intro_cam_take is None else "fade"
         segments.append(
             EditSegmentSpec(
-                seg_id=f"{prefix}_s00_intro",
-                take_name=intro_cam_take.take_name,
-                kind="CAM_INTRO",
+                seg_id=f"{prefix}_s00_mvp",
+                take_name=mvp_cam_take.take_name,
+                kind="MVP_SHOWCASE",
                 t_in_ticks_from_take_start=in_rel,
                 t_out_ticks_from_take_start=out_rel,
-                transition_out="fade",  # Zero-lag pose-locked dissolve straight into 1st-Person POV!
-                transition_dur=0.18,
-                pov_title=f"{map_cn} · {r_tag}{(' · ' + loc0) if loc0 else ''} · 3D 120°{arc_cn}入眼",
-                hero_title=f"{hl.player_name}  ·  {r_tag}{k_title_cn.split()[0]}",
-                hero_sub=f"ROUND {hl.round_num}  |  {hl.hs_rate_str}  |  {hl.badge_title}",
+                uniform_speed=0.35,  # ~1.12s game time -> ~3.2s silky frame-interpolated low-angle upward slow-mo!
+                transition_out=mvp_trans,
+                transition_dur=0.22,
+                pov_title=f"★ 全场最佳特写 · {hl.player_name} · 低机位仰视慢镜",
+                color_grade_id=grade_id,
+                impact_flash_boost=flash_boost,
+                mvp_plaque_meta=plaque_meta,
             )
         )
+
+    # 6b) Optional Pre-Action Global Overview Establishing Segment (when single cluster + non-global intro)
+    if mid_global_take is not None and mid_global_before_cluster == 0 and mid_global_take.global_cfg is not None:
+        gc = mid_global_take.global_cfg
+        in_rel = max(0, gc["overview_start_tick"] - mid_global_take.start_tick)
+        out_rel = max(in_rel + s_ticks(0.85), gc["overview_end_tick"] - mid_global_take.start_tick)
+        segments.append(
+            EditSegmentSpec(
+                seg_id=f"{prefix}_s00_global_est",
+                take_name=mid_global_take.take_name,
+                kind="CAM_GLOBAL_OVERVIEW",
+                t_in_ticks_from_take_start=in_rel,
+                t_out_ticks_from_take_start=out_rel,
+                transition_out="zoomin",
+                transition_dur=0.18,
+                pov_title=f"◈ 全局战场态势 · {map_cn}{(' · ' + loc0) if loc0 else ''} · 交火布局俯瞰",
+                color_grade_id=grade_id,
+                impact_flash_boost=flash_boost,
+            )
+        )
+
+    # 6c) Opening Camera Segment (orbit_120 / global_drop / ots_track)
+    if intro_cam_take is not None:
+        show_hero_text = mvp_cam_take is None  # Avoid redundant giant hero title right after MVP plaque
+        if intro_cam_take.mode == "CAM_GLOBAL_DROP" and intro_cam_take.global_cfg is not None:
+            gc = intro_cam_take.global_cfg
+            in_rel = max(0, gc["drop_start_tick"] - intro_cam_take.start_tick)
+            out_rel = max(in_rel + s_ticks(1.4), gc["drop_end_tick"] - intro_cam_take.start_tick + s_ticks(0.08))
+            sky_tag = "高空全局鸟瞰俯冲" if gc.get("is_open_sky", True) else "广角战术俯冲"
+            segments.append(
+                EditSegmentSpec(
+                    seg_id=f"{prefix}_s01_intro",
+                    take_name=intro_cam_take.take_name,
+                    kind="CAM_GLOBAL_DROP",
+                    t_in_ticks_from_take_start=in_rel,
+                    t_out_ticks_from_take_start=out_rel,
+                    transition_out="fade",
+                    transition_dur=0.18,
+                    pov_title=f"◈ {map_cn} · {r_tag}{(' · ' + loc0) if loc0 else ''} · {sky_tag}入眼",
+                    hero_title=(f"{hl.player_name}  ·  {r_tag}{k_title_cn.split()[0]}" if show_hero_text else None),
+                    hero_sub=(f"ROUND {hl.round_num}  |  {hl.hs_rate_str}  |  {hl.badge_title}" if show_hero_text else None),
+                    color_grade_id=grade_id,
+                    impact_flash_boost=flash_boost,
+                )
+            )
+        elif intro_cam_take.mode == "CAM_OTS_TRACK" and intro_cam_take.orbit_cfg is not None:
+            oc = intro_cam_take.orbit_cfg
+            in_rel = max(0, oc["ots_start_tick"] - intro_cam_take.start_tick)
+            out_rel = max(in_rel + s_ticks(1.1), oc["ots_end_tick"] - intro_cam_take.start_tick + s_ticks(0.08))
+            segments.append(
+                EditSegmentSpec(
+                    seg_id=f"{prefix}_s01_intro",
+                    take_name=intro_cam_take.take_name,
+                    kind="CAM_OTS_INTRO",
+                    t_in_ticks_from_take_start=in_rel,
+                    t_out_ticks_from_take_start=out_rel,
+                    transition_out="fade",
+                    transition_dur=0.18,
+                    pov_title=f"▶ {map_cn} · {r_tag}{(' · ' + loc0) if loc0 else ''} · 越肩战术潜行入眼",
+                    hero_title=(f"{hl.player_name}  ·  {r_tag}{k_title_cn.split()[0]}" if show_hero_text else None),
+                    hero_sub=(f"ROUND {hl.round_num}  |  {hl.hs_rate_str}  |  {hl.badge_title}" if show_hero_text else None),
+                    color_grade_id=grade_id,
+                    impact_flash_boost=flash_boost,
+                )
+            )
+        elif intro_cam_take.orbit_cfg is not None:
+            oc = intro_cam_take.orbit_cfg
+            in_rel = max(0, oc["orbit_start_tick"] - intro_cam_take.start_tick)
+            out_rel = max(in_rel + s_ticks(1.3), oc["orbit_end_tick"] - intro_cam_take.start_tick + s_ticks(0.08))
+            arc_cn = "高位俯冲弧" if oc.get("arc_mode") == "high_to_low" else "低位掠升弧"
+            segments.append(
+                EditSegmentSpec(
+                    seg_id=f"{prefix}_s01_intro",
+                    take_name=intro_cam_take.take_name,
+                    kind="CAM_INTRO",
+                    t_in_ticks_from_take_start=in_rel,
+                    t_out_ticks_from_take_start=out_rel,
+                    transition_out="fade",
+                    transition_dur=0.18,
+                    pov_title=f"{map_cn} · {r_tag}{(' · ' + loc0) if loc0 else ''} · 3D 120°{arc_cn}入眼",
+                    hero_title=(f"{hl.player_name}  ·  {r_tag}{k_title_cn.split()[0]}" if show_hero_text else None),
+                    hero_sub=(f"ROUND {hl.round_num}  |  {hl.hs_rate_str}  |  {hl.badge_title}" if show_hero_text else None),
+                    color_grade_id=grade_id,
+                    impact_flash_boost=flash_boost,
+                )
+            )
 
     clutch_inserted = False
     first_post_clutch_ki = None
@@ -390,6 +818,28 @@ def build_round_edit_plan(
     for c_idx, cl in enumerate(clusters):
         p_take = player_takes[c_idx]
 
+        # Insert Mid-Round Global Battlefield Overview right before Cluster 2 if scheduled
+        if mid_global_take is not None and mid_global_before_cluster == c_idx and c_idx > 0 and mid_global_take.global_cfg is not None:
+            gc = mid_global_take.global_cfg
+            in_rel = max(0, gc["overview_start_tick"] - mid_global_take.start_tick)
+            out_rel = max(in_rel + s_ticks(0.80), gc["overview_end_tick"] - mid_global_take.start_tick)
+            c_loc = cl[0].get("callout") or "交火区"
+            trans_summary.append("战术俯冲推进")
+            segments.append(
+                EditSegmentSpec(
+                    seg_id=f"{prefix}_s_global_c{c_idx + 1}",
+                    take_name=mid_global_take.take_name,
+                    kind="CAM_GLOBAL_OVERVIEW",
+                    t_in_ticks_from_take_start=in_rel,
+                    t_out_ticks_from_take_start=out_rel,
+                    transition_out="zoomin",
+                    transition_dur=0.16,
+                    pov_title=f"◈ 全局战场态势 · {map_cn} · {c_loc} 战术推进",
+                    color_grade_id=grade_id,
+                    impact_flash_boost=flash_boost,
+                )
+            )
+
         sub_groups: list[list[dict]] = []
         for k in cl:
             if not sub_groups:
@@ -397,8 +847,10 @@ def build_round_edit_plan(
             else:
                 prev_k = sub_groups[-1][-1]
                 dt = (k["tick"] - prev_k["tick"]) / tr
-                has_epov = k["kill_index"] in kill_idx_to_enemy_take
-                if dt >= 1.75 and has_epov:
+                has_special = (k["kill_index"] in kill_idx_to_enemy_take) or (k["kill_index"] in kill_idx_to_duel_take)
+                if dt >= dcfg.sub_cut_gap_sec and has_special:
+                    sub_groups.append([k])
+                elif (k["kill_index"] in kill_idx_to_duel_take) and dt >= 1.15:
                     sub_groups.append([k])
                 else:
                     sub_groups[-1].append(k)
@@ -416,7 +868,7 @@ def build_round_edit_plan(
 
             if is_clutch_turn_here and clutch_cam_take is not None:
                 clutch_inserted = True
-                t_code, t_dur, t_lbl = _pick_random_internal_transition(rng, trans_history)
+                t_code, t_dur, t_lbl = _pick_random_internal_transition(rng, trans_history, t_pool)
                 trans_summary.append(t_lbl)
                 cam_lbl = clutch_cam_take.arena_cam["name"] if clutch_cam_take.arena_cam else "残局视角"
                 segments.append(
@@ -431,17 +883,21 @@ def build_round_edit_plan(
                         pov_title=f"{map_cn} · {cam_lbl} · 队友阵亡陷入 1v{hl.clutch_v_count} 绝境",
                         danger_alert=f"⚠ 绝境残局 1v{hl.clutch_v_count}  ·  孤身迎敌",
                         heartbeat=True,
+                        color_grade_id=grade_id,
+                        impact_flash_boost=flash_boost,
                     )
                 )
 
+            # Optional Enemy Victim 1st-Person POV lead-in
             lead_enemy_k = first_k if first_k["kill_index"] in kill_idx_to_enemy_take else None
             if lead_enemy_k is not None:
                 et = kill_idx_to_enemy_take[lead_enemy_k["kill_index"]]
                 ekt_rel = lead_enemy_k["tick"] - et.start_tick
-                e_in = max(0, ekt_rel - s_ticks(1.32))
-                e_out = min(et.end_tick - et.start_tick, ekt_rel + s_ticks(0.55 if is_very_last else 0.46))
-                e_spd = max(0.35, min(1.0, slowmo_factor + (0.04 if not is_very_last else -0.04)))
-                e_sw = (0.06, 0.28, e_spd) if slowmo_factor < 0.95 else None
+                lead_e_sec = 1.05 if dcfg.style_id == "phonk_hypercut" else 1.32
+                e_in = max(0, ekt_rel - s_ticks(lead_e_sec))
+                e_out = min(et.end_tick - et.start_tick, ekt_rel + s_ticks(0.50 if is_very_last else 0.44))
+                e_spd = max(0.35, min(1.0, slow_val + (0.04 if not is_very_last else -0.04)))
+                e_sw = (0.06, 0.26, e_spd) if slow_val < 0.95 else None
 
                 desc_parts = ["CT" if hl.team_side == "T" else "T"]
                 if lead_enemy_k["callout"]:
@@ -451,7 +907,7 @@ def build_round_edit_plan(
                 else:
                     desc_parts.append(f"正面交火 {lead_enemy_k['distance']:.1f}m")
 
-                e_tcode, e_tdur, e_tlbl = _pick_random_internal_transition(rng, trans_history)
+                e_tcode, e_tdur, e_tlbl = _pick_random_internal_transition(rng, trans_history, t_pool)
                 trans_summary.append(e_tlbl)
 
                 segments.append(
@@ -468,18 +924,114 @@ def build_round_edit_plan(
                         pov_title=f"敌方第一视角 · {lead_enemy_k['victim_name']}",
                         pov_sub="[" + " · ".join(desc_parts) + "]",
                         heartbeat=(hl.is_clutch and lead_enemy_k["attacker_hp"] <= 30),
+                        color_grade_id=grade_id,
+                        impact_flash_boost=flash_boost,
                     )
                 )
 
+            # Check if this sub-group features a Third-Person Dual-Framing Gunfight ('CAM_DUEL_3P')!
+            duel_k_in_sg = next((k for k in sg if k["kill_index"] in kill_idx_to_duel_take), None)
+            if duel_k_in_sg is not None and len(sg) == 1:
+                # Single-kill duel showcase: render the complete gunfight peek, muzzle flash & opponent drop in 3P!
+                dt_spec = kill_idx_to_duel_take[duel_k_in_sg["kill_index"]]
+                dkt_rel = duel_k_in_sg["tick"] - dt_spec.start_tick
+                d_in = max(0, dkt_rel - s_ticks(1.18))
+                if is_very_last and outro_cam_take is not None:
+                    d_out = min(dt_spec.end_tick - dt_spec.start_tick, (outro_handover_tick - dt_spec.start_tick) + s_ticks(0.10))
+                else:
+                    d_out = min(dt_spec.end_tick - dt_spec.start_tick, dkt_rel + s_ticks(0.95 if is_very_last else 0.72))
+
+                d_spd = max(0.35, min(1.0, slow_val - 0.04))
+                d_sw = (0.10, 0.34, d_spd) if slow_val < 0.95 else None
+                wpn_label = fmt_weapon(duel_k_in_sg["weapon"])
+                ki = duel_k_in_sg["kill_index"]
+                loc_txt = f"{duel_k_in_sg['callout']} · " if duel_k_in_sg["callout"] else ""
+                hs_txt = "一发爆头" if duel_k_in_sg["headshot"] else "对枪击杀"
+                d_banner = f"◆ 3P DUEL  {ki}/{n_kills}  ·  {loc_txt}{wpn_label} {hs_txt} ({duel_k_in_sg['distance']:.1f}m)"
+                if is_very_last and n_kills >= 5:
+                    d_banner = f"★ ACE  5/5  ·  {wpn_label} 第三人称终结对决  ·  {hl.hs_rate_str} ★"
+
+                if is_very_last:
+                    d_tcode = "fade" if outro_cam_take is not None else None
+                    d_tdur = 0.24 if outro_cam_take is not None else 0.0
+                else:
+                    d_tcode, d_tdur, d_tlbl = _pick_random_internal_transition(rng, trans_history, t_pool)
+                    trans_summary.append(d_tlbl)
+
+                segments.append(
+                    EditSegmentSpec(
+                        seg_id=f"{prefix}_s_duel3p_k{ki}",
+                        take_name=dt_spec.take_name,
+                        kind="DUEL_3P",
+                        t_in_ticks_from_take_start=d_in,
+                        t_out_ticks_from_take_start=max(d_in + s_ticks(0.75), d_out),
+                        impact_ticks_from_take_start=[dkt_rel],
+                        slowmo_window=d_sw,
+                        transition_out=d_tcode,
+                        transition_dur=d_tdur,
+                        pov_title=f"◆ 对枪第三视角 · {hl.player_name} VS {duel_k_in_sg['victim_name']}",
+                        pov_sub=f"[{loc_txt}双人同框博弈 · 距离 {duel_k_in_sg['distance']:.1f}m · {wpn_label}]",
+                        kill_banner=d_banner,
+                        hero_title=(
+                            f"{'ACE 五杀封神' if n_kills >= 5 else f'{n_kills}杀高光终结'}  ·  {hl.badge_title}"
+                            if is_very_last
+                            else None
+                        ),
+                        heartbeat=(hl.is_clutch and duel_k_in_sg["attacker_hp"] <= 30),
+                        color_grade_id=grade_id,
+                        impact_flash_boost=flash_boost,
+                    )
+                )
+                continue
+
+            # If multi-kill spray transfer starts with a Duel 3P kill (`sg[0]`), show Kill 1 in 3P then whip-cut to 1P for Kill 2..M!
+            sg_for_player = sg
+            if duel_k_in_sg is not None and duel_k_in_sg["kill_index"] == sg[0]["kill_index"] and len(sg) >= 2:
+                dt_spec = kill_idx_to_duel_take[duel_k_in_sg["kill_index"]]
+                dkt_rel = duel_k_in_sg["tick"] - dt_spec.start_tick
+                d_in = max(0, dkt_rel - s_ticks(1.08))
+                d_out = min(dt_spec.end_tick - dt_spec.start_tick, dkt_rel + s_ticks(0.38))
+                d_spd = max(0.35, min(1.0, slow_val))
+                d_sw = (0.08, 0.22, d_spd) if slow_val < 0.95 else None
+                wpn_label0 = fmt_weapon(duel_k_in_sg["weapon"])
+                ki0 = duel_k_in_sg["kill_index"]
+                loc_txt0 = f"{duel_k_in_sg['callout']} · " if duel_k_in_sg["callout"] else ""
+                d_tcode, d_tdur, d_tlbl = _pick_random_internal_transition(rng, trans_history, t_pool)
+                trans_summary.append(d_tlbl)
+                segments.append(
+                    EditSegmentSpec(
+                        seg_id=f"{prefix}_s_duel3p_lead_k{ki0}",
+                        take_name=dt_spec.take_name,
+                        kind="DUEL_3P",
+                        t_in_ticks_from_take_start=d_in,
+                        t_out_ticks_from_take_start=max(d_in + s_ticks(0.65), d_out),
+                        impact_ticks_from_take_start=[dkt_rel],
+                        slowmo_window=d_sw,
+                        transition_out=d_tcode,
+                        transition_dur=d_tdur,
+                        pov_title=f"◆ 对枪第三视角 · {hl.player_name} VS {duel_k_in_sg['victim_name']}",
+                        pov_sub=f"[{loc_txt0}破点首杀博弈 · {duel_k_in_sg['distance']:.1f}m · {wpn_label0}]",
+                        kill_banner=f"◆ 3P DUEL  {ki0}/{n_kills}  ·  {wpn_label0} 对枪破点!",
+                        color_grade_id=grade_id,
+                        impact_flash_boost=flash_boost,
+                    )
+                )
+                sg_for_player = sg[1:]
+                first_k = sg_for_player[0]
+                last_k = sg_for_player[-1]
+
+            # Standard Protagonist 1st-Person POV Segment
             min_tick_allowed = p_take.start_tick
             if sg_idx > 0:
                 prev_sg_last_tick = sub_groups[sg_idx - 1][-1]["tick"]
-                min_tick_allowed = max(min_tick_allowed, prev_sg_last_tick + s_ticks(0.35))
+                min_tick_allowed = max(min_tick_allowed, prev_sg_last_tick + s_ticks(0.32))
+            elif len(sg_for_player) < len(sg):
+                min_tick_allowed = max(min_tick_allowed, sg[0]["tick"] + s_ticks(0.20))
 
-            if is_first_player_shot and intro_cam_take is not None:
+            if is_first_player_shot and intro_cam_take is not None and len(sg_for_player) == len(sg):
                 raw_p_in_tick = max(min_tick_allowed, p1_entry_tick - s_ticks(0.10))
             else:
-                p_in_lead = 1.05 if sg_idx == 0 else 0.90
+                p_in_lead = 0.85 if dcfg.style_id == "phonk_hypercut" else (1.05 if sg_idx == 0 else 0.90)
                 raw_p_in_tick = max(min_tick_allowed, first_k["tick"] - s_ticks(p_in_lead))
 
             if is_very_last:
@@ -489,26 +1041,26 @@ def build_round_edit_plan(
                     raw_p_out_tick = min(p_take.end_tick, last_k["tick"] + s_ticks(2.45))
             elif sg_idx < len(sub_groups) - 1:
                 nxt_tick = sub_groups[sg_idx + 1][0]["tick"]
-                raw_p_out_tick = min(p_take.end_tick, min(last_k["tick"] + s_ticks(1.30), nxt_tick - s_ticks(0.55)))
+                raw_p_out_tick = min(p_take.end_tick, min(last_k["tick"] + s_ticks(1.28), nxt_tick - s_ticks(0.50)))
             else:
-                raw_p_out_tick = min(p_take.end_tick, last_k["tick"] + s_ticks(1.18))
+                raw_p_out_tick = min(p_take.end_tick, last_k["tick"] + s_ticks(1.15))
 
-            impacts_rel = [k["tick"] - p_take.start_tick for k in sg]
-            p_spd = max(0.35, min(1.0, (slowmo_factor - 0.06) if is_very_last else slowmo_factor))
-            p_sw = (0.08, 0.34 if is_very_last else 0.24, p_spd) if slowmo_factor < 0.95 else None
+            impacts_rel = [k["tick"] - p_take.start_tick for k in sg_for_player]
+            p_spd = max(0.35, min(1.0, (slow_val - 0.06) if is_very_last else slow_val))
+            p_sw = (0.08, 0.34 if is_very_last else 0.24, p_spd) if slow_val < 0.95 else None
 
             wpn_label = fmt_weapon(last_k["weapon"])
             hp_val = last_k["attacker_hp"]
             hp_str = f"仅剩 {hp_val} HP!" if hp_val <= 25 else f"{hp_val} HP"
 
-            if len(sg) == 1:
+            if len(sg_for_player) == 1:
                 ki = last_k["kill_index"]
                 tag_map = {1: "FIRST KILL", 2: "DOUBLE KILL", 3: "TRIPLE KILL", 4: "QUADRA KILL", 5: "ACE FINALE"}
                 loc_txt = f"{last_k['callout']} " if last_k["callout"] else ""
                 hs_txt = "一发爆头" if last_k["headshot"] else "精准击杀"
                 banner = f"{tag_map.get(ki, f'KILL {ki}')}  {ki}/{n_kills}  ·  {loc_txt}{wpn_label} {hs_txt} ({last_k['distance']:.1f}m)"
             else:
-                k_range = f"{sg[0]['kill_index']}~{sg[-1]['kill_index']}/{n_kills}"
+                k_range = f"{sg_for_player[0]['kill_index']}~{sg_for_player[-1]['kill_index']}/{n_kills}"
                 banner = f"MULTI-KILL  {k_range}  ·  {wpn_label} 连杀爆发!"
 
             if is_very_last and n_kills >= 5:
@@ -522,14 +1074,13 @@ def build_round_edit_plan(
 
             seg_hero_title = end_hero
             if not segments:
-                r_tag = f"第 {hl.round_num} 回合"
                 seg_hero_title = seg_hero_title or f"{hl.player_name}  ·  {r_tag} {n_kills}杀高光"
 
             if is_very_last:
                 p_tcode = "fade" if outro_cam_take is not None else None
                 p_tdur = 0.24 if outro_cam_take is not None else 0.0
             else:
-                p_tcode, p_tdur, p_tlbl = _pick_random_internal_transition(rng, trans_history)
+                p_tcode, p_tdur, p_tlbl = _pick_random_internal_transition(rng, trans_history, t_pool)
                 trans_summary.append(p_tlbl)
 
             segments.append(
@@ -538,7 +1089,7 @@ def build_round_edit_plan(
                     take_name=p_take.take_name,
                     kind="PLAYER_FINALE" if is_very_last else "PLAYER",
                     t_in_ticks_from_take_start=raw_p_in_tick - p_take.start_tick,
-                    t_out_ticks_from_take_start=raw_p_out_tick - p_take.start_tick,
+                    t_out_ticks_from_take_start=max(raw_p_in_tick - p_take.start_tick + s_ticks(0.55), raw_p_out_tick - p_take.start_tick),
                     impact_ticks_from_take_start=impacts_rel,
                     slowmo_window=p_sw,
                     transition_out=p_tcode,
@@ -548,6 +1099,8 @@ def build_round_edit_plan(
                     kill_banner=banner,
                     hero_title=seg_hero_title,
                     heartbeat=(hl.is_clutch and hp_val <= 30),
+                    color_grade_id=grade_id,
+                    impact_flash_boost=flash_boost,
                 )
             )
 
@@ -567,16 +1120,20 @@ def build_round_edit_plan(
                 pov_title=f"{map_cn} · {hl.player_name} · 终章拉升俯瞰",
                 hero_title=f"{'ACE 五杀封神' if n_kills >= 5 else f'{n_kills}杀完美收官'}  ·  {hl.player_name}",
                 hero_sub=f"ROUND {hl.round_num}  |  {hl.hs_rate_str}  |  {hl.badge_title}",
+                color_grade_id=grade_id,
+                impact_flash_boost=flash_boost,
             )
         )
 
-    all_takes = player_takes + enemy_takes + cam_takes
+    all_takes = player_takes + duel_takes + enemy_takes + cam_takes
     return RoundEditPlan(
         highlight=hl,
         takes=all_takes,
         segments=segments,
         transition_summary=trans_summary,
+        camera_summary=cam_summary,
         p1_entry_tick=p1_entry_tick,
+        style_id=dcfg.style_id,
     )
 
 
@@ -584,18 +1141,20 @@ def build_inter_multikill_bridges(
     nav_graph: MapWalkedNavGraph | None,
     plans: list[RoundEditPlan],
     enable_3d_cam: bool = True,
+    director_cfg: DirectorConfig | None = None,
     rng_seed: int | None = None,
 ) -> list[InterHighlightBridgePlan]:
     """
-    Builds Unified Single-Take 'CAM_BRIDGE_ORBIT' transitions BETWEEN consecutive multi-kill rounds!
-    - Immediately switches demo timeline to Multi-Kill B's pre-action ticks (~3.6s before `p1_entry_tick`)
-      so Multi-Kill B's target player is ALREADY alive and moving on the map during the flight!
-    - Flies collision-free via MapWalkedNavGraph to Multi-Kill B's live handover position and blends
-      C2-continuously (zero cut, zero flash!) into a 120-degree High/Low vertical-arc orbit that glides
-      directly into Multi-Kill B's First-Person POV!
+    Builds Unified Single-Take 'CAM_BRIDGE_ORBIT' transitions BETWEEN consecutive multi-kill rounds.
+    Adapts flight speed and color grade to the active `DirectorConfig`.
     """
-    if not enable_3d_cam or nav_graph is None or len(plans) < 2:
+    use_bridge = director_cfg.enable_inter_bridge if director_cfg is not None else enable_3d_cam
+    if not use_bridge or nav_graph is None or len(plans) < 2:
         return []
+
+    grade_id = director_cfg.color_grade_id if director_cfg is not None else "classic_vivid"
+    style_id = director_cfg.style_id if director_cfg is not None else "classic_tactical"
+    speed_mult = 0.78 if style_id == "phonk_hypercut" else (1.14 if style_id == "immersive_onetake" else 1.0)
 
     rng = random.Random(rng_seed) if rng_seed is not None else random.SystemRandom()
     bridges: list[InterHighlightBridgePlan] = []
@@ -617,12 +1176,10 @@ def build_inter_multikill_bridges(
         )
         start_ang = last_k["attacker_angles"]
 
-        # Handover target is where `hl_to` actually is ~1.75s before `p1_entry_tick`!
         ex, ey, ez = hl_to.orbit_entry_pos if any(hl_to.orbit_entry_pos) else hl_to.opening_pos
         epitch, eyaw = hl_to.orbit_entry_angles if any(hl_to.orbit_entry_angles) else hl_to.opening_angles
         prof = hl_to.orbit_profile or {"orbit_dir": 1, "radii": [118.0] * 9}
 
-        # Pick +1 or -1 orbit side so the +60/-60 deg entry point aligns smoothly with the incoming flight vector!
         sc_pos = float(prof.get("score_pos", 100.0))
         sc_neg = float(prof.get("score_neg", 100.0))
         rad_pos = prof.get("radii_pos") or prof.get("radii") or [118.0] * 9
@@ -645,7 +1202,6 @@ def build_inter_multikill_bridges(
         elif sc_neg >= sc_pos * 1.35:
             chosen_dir, chosen_radii = -1, rad_neg
         else:
-            # Both sides are open: pick the side closer to incoming corridor approach so flight sweeps forward naturally!
             if d_pos <= d_neg:
                 chosen_dir, chosen_radii = 1, rad_pos
             else:
@@ -672,17 +1228,16 @@ def build_inter_multikill_bridges(
             to_callout=c_to,
         )
 
-        # Unified single-take duration (~3.35s .. 4.00s) ending right at `p_to.p1_entry_tick`!
         p1_entry = p_to.p1_entry_tick or (hl_to.kills[0]["tick"] - s_ticks(1.08))
         arc = float(fly.get("arc_length", 800.0))
-        fly_part_sec = min(2.05, max(1.40, 1.10 + arc / 3400.0))
-        orbit_part_sec = 1.85
+        fly_part_sec = min(2.25, max(1.20, (1.10 + arc / 3400.0) * speed_mult))
+        orbit_part_sec = 1.85 * speed_mult
         total_bridge_sec = fly_part_sec + orbit_part_sec
 
         b_start_tick = max(hl_to.round_start_tick + 36, p1_entry - s_ticks(total_bridge_sec))
         b_end_tick = p1_entry
-        if b_end_tick - b_start_tick < s_ticks(2.40):
-            b_end_tick = min(hl_to.kills[0]["tick"] - s_ticks(0.40), b_start_tick + s_ticks(2.60))
+        if b_end_tick - b_start_tick < s_ticks(2.20):
+            b_end_tick = min(hl_to.kills[0]["tick"] - s_ticks(0.40), b_start_tick + s_ticks(2.45))
 
         t_st = max(hl_to.round_start_tick + 28, b_start_tick - s_ticks(0.12))
         t_et = b_end_tick + s_ticks(0.14)
@@ -722,7 +1277,7 @@ def build_inter_multikill_bridges(
         route_txt = f"R{hl_from.round_num} {k_from_cn} [{c_from}]  ➔  R{hl_to.round_num} {k_to_cn} [{c_to}] · 120°{arc_cn}入眼"
 
         in_rel = max(0, b_start_tick - t_st)
-        out_rel = max(in_rel + s_ticks(2.2), b_end_tick - t_st + s_ticks(0.08))
+        out_rel = max(in_rel + s_ticks(2.0), b_end_tick - t_st + s_ticks(0.08))
 
         ft_seg = EditSegmentSpec(
             seg_id=f"{b_id}_seg",
@@ -730,11 +1285,12 @@ def build_inter_multikill_bridges(
             kind="CAM_BRIDGE_ORBIT",
             t_in_ticks_from_take_start=in_rel,
             t_out_ticks_from_take_start=out_rel,
-            transition_out="fade",  # Zero-lag pose-matched dissolve straight into Highlight B's 1st-Person POV!
+            transition_out="fade",
             transition_dur=0.18,
             pov_title=f"移步换境  ·  {route_txt}",
             hero_title=f"{hl_to.player_name}  ·  {r_to_tag}{k_to_cn}集锦",
             hero_sub=f"ROUND {hl_to.round_num}  |  {hl_to.hs_rate_str}  |  {hl_to.badge_title}",
+            color_grade_id=grade_id,
         )
         bridges.append(
             InterHighlightBridgePlan(

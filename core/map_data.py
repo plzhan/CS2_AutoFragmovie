@@ -68,7 +68,41 @@ MAP_CALLOUT_ZONES = {
         (-650, 1550, -2550, -1550, -480, -100, "外场"),
         (450, 1450, -550, 250, -650, -300, "铁板"),
     ],
+    "de_overpass": [
+        (-2850, -1950, 150, 1250, 320, 580, "A包点"),
+        (-1550, -650, 150, 1150, 20, 240, "B包点"),
+        (-2650, -1650, -1350, -250, 280, 520, "喷泉/游乐场"),
+    ],
+    "de_vertigo": [
+        (-1350, -350, -1150, -150, 11680, 11950, "A包点高台"),
+        (-2350, -1450, -450, 650, 11680, 11950, "B包点平台"),
+        (-1550, -650, -250, 650, 11680, 11950, "中路连接"),
+    ],
 }
+
+INDOOR_CALLOUT_KEYWORDS = (
+    "一层通",
+    "下通",
+    "狗洞",
+    "二楼",
+    "A厅",
+    "超市",
+    "黑屋",
+    "长廊",
+    "水下",
+    "内场",
+    "地下",
+    "铁板",
+    "连接",
+    "管道",
+)
+
+
+def is_indoor_callout(callout: str) -> bool:
+    """Returns True when a callout corresponds to an enclosed/roofed interior zone where high sky-lift must be capped."""
+    if not callout:
+        return False
+    return any(kw in callout for kw in INDOOR_CALLOUT_KEYWORDS)
 
 # Preset high-angle collision-free Arena Cameras per map zone for 1vN Clutch bridge shots:
 # Each entry: {"anchor": (x, y), "start": (x, y, z), "end": (x, y, z), "look": (x, y, z), "fov": 82.0}

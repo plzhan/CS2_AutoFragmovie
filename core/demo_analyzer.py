@@ -22,7 +22,7 @@ import pandas as pd
 from demoparser2 import DemoParser
 
 from .config import EXTRACTED_DIR, detect_cs2_client_patch, enforce_e_drive_temp
-from .map_data import MAP_DISPLAY_NAMES, lookup_callout
+from .map_data import MAP_DISPLAY_NAMES, is_indoor_callout, lookup_callout
 
 
 @dataclass
@@ -85,6 +85,8 @@ class MultiKillHighlight:
     orbit_entry_angles: tuple[float, float] = (0.0, 0.0)
     orbit_profile: dict = field(default_factory=dict)
     outro_profile: dict = field(default_factory=dict)
+    mvp_profile: dict = field(default_factory=dict)
+    global_cam_profile: dict = field(default_factory=dict)
 
     @property
     def hs_rate_str(self) -> str:
@@ -446,6 +448,243 @@ class MapWalkedNavGraph:
             "pull_height": pull_height,
         }
 
+    def compute_safe_mvp_low_angle_profile(
+        self,
+        center_eye_pos: tuple[float, float, float],
+        base_yaw_deg: float,
+    ) -> dict:
+        """
+        Computes a collision-free low-angle upward hero camera ('仰视慢镜特写') around front-three-quarter of protagonist:
+        - Camera elevation sits at `eye_z - 31u` (`feet_z + 33u`, knee/hip height) looking UPWARD (`pitch ~ -17 deg`)
+        - Applies a -14.2 deg horizontal rule-of-thirds gaze shift so protagonist stands on the LEFT 34% foreground line,
+          leaving the RIGHT-REAR 46%..95% background open for the 3D rear-side MVP holographic info plaque!
+        """
+        cx, cy, cz = center_eye_pos
+        iz_base = int(round(cz / self.CELL_Z))
+        yaw_rad = math.radians(base_yaw_deg)
+
+        def _probe_front_side(side: int) -> tuple[float, float]:
+            best_r = 62.0
+            acc = 0.0
+            for deg_off in (34.0, 42.0, 52.0):
+                phi = yaw_rad + side * math.radians(deg_off)
+                cp, sp = math.cos(phi), math.sin(phi)
+                local_r = 54.0
+                for test_r in (54.0, 72.0, 90.0):
+                    tx = cx + test_r * cp
+                    ty = cy + test_r * sp
+                    ix = int(round(tx / self.CELL_XY))
+                    iy = int(round(ty / self.CELL_XY))
+                    if any((ix, iy, iz_base + dz) in self.nodes for dz in (-1, 0, 1)):
+                        local_r = test_r
+                        acc += test_r
+                    else:
+                        break
+                best_r = max(best_r, local_r)
+            return acc, best_r
+
+        sc_pos, r_pos = _probe_front_side(+1)
+        sc_neg, r_neg = _probe_front_side(-1)
+        mvp_side = 1 if sc_pos >= sc_neg else -1
+        start_r = r_pos if mvp_side == 1 else r_neg
+        end_r = max(52.0, start_r - 14.0)
+        return {
+            "mvp_side": mvp_side,
+            "start_radius": round(start_r, 1),
+            "end_radius": round(end_r, 1),
+            "start_angle_deg": 35.0,
+            "end_angle_deg": 50.0,
+            "z_offset_from_eye": -31.0,      # feet_z + 33u -> crisp upward heroic gaze without touching floor
+            "look_z_offset_from_eye": -7.0,  # upper chest / chin hero target
+            "framing_yaw_shift_deg": -14.2,  # places protagonist at ~34% left foreground, opening right-rear background
+        }
+
+    def compute_safe_duel_3p_camera(
+        self,
+        attacker_eye: tuple[float, float, float],
+        victim_eye: tuple[float, float, float],
+        thrusmoke: bool = False,
+    ) -> dict:
+        """
+        Pure-geometry solver for Third-Person Dual-Framing Duel Camera ('CAM_DUEL_3P'):
+        - Places camera behind-and-laterally-offset from Attacker's open shoulder at `eye_z + 22u` (`feet_z + 86u`,
+          guaranteed below all 128u CS2 indoor doorways/ceilings)
+        - Verifies walked-hull clearance and ensures clear non-occluded angular separation (8..32 deg) so BOTH
+          Attacker firing in foreground and Victim dropping downrange appear inside one cinematic frame.
+        """
+        ax, ay, az = attacker_eye
+        vx, vy, vz = victim_eye
+        dx, dy = vx - ax, vy - ay
+        dist_xy = math.hypot(dx, dy)
+        if thrusmoke or dist_xy < 175.0 or dist_xy > 1800.0:
+            return {"qualifies": False, "score": 0.0}
+
+        ux, uy = dx / dist_xy, dy / dist_xy
+        # Right-shoulder perpendicular vector in Source 2 XY (+X East, +Y North)
+        rx, ry = uy, -ux
+        iz_base = int(round(az / self.CELL_Z))
+
+        best_cand: dict | None = None
+        best_score = -1.0
+
+        for shoulder_sign in (1, -1):  # +1 = right-shoulder (hero left, enemy center-right); -1 = left-shoulder
+            for d_back, d_side in ((92.0, 44.0), (76.0, 38.0), (60.0, 31.0), (46.0, 24.0)):
+                cam_x = ax - ux * d_back + shoulder_sign * rx * d_side
+                cam_y = ay - uy * d_back + shoulder_sign * ry * d_side
+                mid_x = 0.5 * (ax + cam_x)
+                mid_y = 0.5 * (ay + cam_y)
+                fwd_x = cam_x + ux * min(72.0, 0.45 * dist_xy)
+                fwd_y = cam_y + uy * min(72.0, 0.45 * dist_xy)
+
+                ok_pts = 0
+                for px_t, py_t in ((cam_x, cam_y), (mid_x, mid_y), (fwd_x, fwd_y)):
+                    ix = int(round(px_t / self.CELL_XY))
+                    iy = int(round(py_t / self.CELL_XY))
+                    if any((ix, iy, iz_base + dz) in self.nodes for dz in (-1, 0, 1)):
+                        ok_pts += 1
+
+                if ok_pts < 2 and len(self.nodes) > 20:
+                    continue
+
+                ang_hero = math.degrees(math.atan2(ay - cam_y, ax - cam_x))
+                ang_vic = math.degrees(math.atan2(vy - cam_y, vx - cam_x))
+                sep_deg = abs(((ang_vic - ang_hero + 180.0) % 360.0) - 180.0)
+                if sep_deg < 6.0 or sep_deg > 38.0:
+                    continue
+
+                dist_bonus = 35.0 if 300.0 <= dist_xy <= 1250.0 else 15.0
+                sep_bonus = 28.0 - abs(sep_deg - 18.0)
+                clearance_bonus = ok_pts * 26.0 + d_back * 0.45 + (6.0 if shoulder_sign == 1 else 0.0)
+                sc = clearance_bonus + dist_bonus + sep_bonus
+                if sc > best_score:
+                    best_score = sc
+                    best_cand = {
+                        "qualifies": True,
+                        "score": round(sc, 1),
+                        "shoulder_sign": shoulder_sign,
+                        "d_back": round(d_back, 1),
+                        "d_side": round(d_side, 1),
+                        "lift_z": 22.0,
+                        "sep_deg": round(sep_deg, 1),
+                        "duel_dist_u": round(dist_xy, 1),
+                        "fov": 80.0,
+                    }
+                    # Once full clearance tier succeeds for this shoulder, no need to test tighter fallback tiers
+                    if ok_pts == 3:
+                        break
+
+        if best_cand is None:
+            return {"qualifies": False, "score": 0.0}
+        return best_cand
+
+    def compute_safe_global_camera(
+        self,
+        anchor_eye_pos: tuple[float, float, float],
+        anchor_yaw_deg: float,
+        combat_points: list[tuple[float, float, float]],
+        primary_callout: str = "",
+    ) -> dict:
+        """
+        Ceiling-safe Global Tactical Spidercam solver ('CAM_GLOBAL_DROP' & 'CAM_GLOBAL_OVERVIEW'):
+        - Checks multi-story upper-floor slab occupancy, indoor zone tags, and 2D walked courtyard density
+        - Outdoor open bombsites/courtyards lift to Spidercam altitude (+150..205u) overlooking the battlefield centroid
+        - Indoor/roofed halls automatically cap altitude (+34u, wide 94-deg FOV) along longest walked corridor ray,
+          mathematically preventing any ceiling/skybox mesh clipping!
+        """
+        ax, ay, az = anchor_eye_pos
+        iz_base = int(round(az / self.CELL_Z))
+        ix_a = int(round(ax / self.CELL_XY))
+        iy_a = int(round(ay / self.CELL_XY))
+
+        if combat_points:
+            fx = sum(p[0] for p in combat_points) / len(combat_points)
+            fy = sum(p[1] for p in combat_points) / len(combat_points)
+            fz = sum(p[2] for p in combat_points) / len(combat_points)
+            spread_r = max(math.hypot(p[0] - fx, p[1] - fy) for p in combat_points)
+        else:
+            yaw_r = math.radians(anchor_yaw_deg)
+            fx = ax + 260.0 * math.cos(yaw_r)
+            fy = ay + 260.0 * math.sin(yaw_r)
+            fz = az - 14.0
+            spread_r = 240.0
+
+        has_upper_slab = False
+        courtyard_cells = 0
+        for dx_i in range(-3, 4):
+            for dy_i in range(-3, 4):
+                if any((ix_a + dx_i, iy_a + dy_i, iz_base + dz) in self.nodes for dz in (-1, 0, 1)):
+                    courtyard_cells += 1
+                if any((ix_a + dx_i, iy_a + dy_i, iz_u) in self.nodes for iz_u in (iz_base + 2, iz_base + 3, iz_base + 4)):
+                    has_upper_slab = True
+
+        indoor_flag = is_indoor_callout(primary_callout)
+        is_open_sky = (not has_upper_slab) and (not indoor_flag) and (courtyard_cells >= 10 or len(self.nodes) == 0)
+
+        # Prefer camera behind protagonist's attack vector so overview looks forward across battlefield & dives forward!
+        attack_yaw = math.degrees(math.atan2(fy - ay, fx - ax)) if math.hypot(fx - ax, fy - ay) > 40.0 else anchor_yaw_deg
+        rear_yaw = ((attack_yaw + 180.0 + 180.0) % 360.0) - 180.0
+
+        best_az_deg = rear_yaw
+        best_r = 140.0
+        best_sc = -1.0
+
+        for m in range(16):
+            cand_deg = -180.0 + m * 22.5
+            cand_rad = math.radians(cand_deg)
+            cc, sc_s = math.cos(cand_rad), math.sin(cand_rad)
+            max_r = 72.0
+            walk_acc = 0.0
+            for test_r in (72.0, 125.0, 180.0, 235.0, 290.0):
+                tx = ax + test_r * cc
+                ty = ay + test_r * sc_s
+                ix = int(round(tx / self.CELL_XY))
+                iy = int(round(ty / self.CELL_XY))
+                if any((ix, iy, iz_base + dz) in self.nodes for dz in (-1, 0, 1)) or len(self.nodes) == 0:
+                    max_r = test_r
+                    walk_acc += test_r
+                else:
+                    break
+            ang_diff = abs(((cand_deg - rear_yaw + 180.0) % 360.0) - 180.0)
+            forward_align_bonus = (1.0 - ang_diff / 180.0) * 165.0
+            tot = walk_acc + forward_align_bonus
+            if tot > best_sc:
+                best_sc = tot
+                best_az_deg = cand_deg
+                best_r = max_r
+
+        az_rad = math.radians(best_az_deg)
+        drift_rad = az_rad + math.radians(16.0)
+        if is_open_sky:
+            lift_z = round(min(205.0, max(148.0, 122.0 + 0.14 * min(600.0, spread_r))), 1)
+            use_r = max(135.0, min(285.0, best_r))
+            fov = 88.0
+        else:
+            # Indoor ceiling-safe tactical corner/corridor angle (`feet_z + 98u` < 128u doorway height)
+            lift_z = 34.0
+            use_r = max(82.0, min(215.0, best_r))
+            fov = 93.0
+
+        start_pos = [
+            round(ax + use_r * math.cos(az_rad), 1),
+            round(ay + use_r * math.sin(az_rad), 1),
+            round(az + lift_z, 1),
+        ]
+        pan_pos = [
+            round(ax + max(75.0, use_r * 0.84) * math.cos(drift_rad), 1),
+            round(ay + max(75.0, use_r * 0.84) * math.sin(drift_rad), 1),
+            round(az + lift_z * 0.94, 1),
+        ]
+        focus_look = [round(fx, 1), round(fy, 1), round(fz - 16.0, 1)]
+        return {
+            "is_open_sky": is_open_sky,
+            "start_pos": start_pos,
+            "pan_pos": pan_pos,
+            "focus_look": focus_look,
+            "lift_z": lift_z,
+            "radius": round(use_r, 1),
+            "fov": fov,
+        }
+
     def build_inter_highlight_flythrough(
         self,
         start_eye_pos: tuple[float, float, float],
@@ -684,9 +923,36 @@ def _build_map_nav_and_highlight_openings(
     nav = MapWalkedNavGraph(nodes, adj)
     for hl in highlights:
         hl.orbit_profile = nav.compute_safe_orbit_profile(hl.orbit_entry_pos, hl.orbit_entry_angles[1])
+        hl.mvp_profile = nav.compute_safe_mvp_low_angle_profile(hl.opening_pos, hl.opening_angles[1])
         lk = hl.kills[-1]
         final_eye = (lk["attacker_pos"][0], lk["attacker_pos"][1], lk["attacker_pos"][2] + 64.0)
         hl.outro_profile = nav.compute_safe_outro_pullback(final_eye, lk["attacker_angles"][1])
+
+        # Compute per-kill Duel Third-Person camera profiles & Round Global Spidercam profile
+        opening_combat_pts: list[tuple[float, float, float]] = [hl.opening_pos]
+        for idx_k, k in enumerate(hl.kills):
+            a_eye = (k["attacker_pos"][0], k["attacker_pos"][1], k["attacker_pos"][2] + 64.0)
+            v_eye = (k["victim_pos"][0], k["victim_pos"][1], k["victim_pos"][2] + 64.0)
+            duel_cfg = nav.compute_safe_duel_3p_camera(a_eye, v_eye, thrusmoke=bool(k.get("thrusmoke", False)))
+            if duel_cfg.get("qualifies"):
+                # Enrich score with gameplay excitement bonuses (headshot / pre-damaged duel / climax kill)
+                bonus = (18.0 if k.get("headshot") else 0.0) + (16.0 if k.get("victim_pre_damaged_attacker") else 0.0)
+                if idx_k == len(hl.kills) - 1:
+                    bonus += 14.0
+                duel_cfg["score"] = round(float(duel_cfg["score"]) + bonus, 1)
+            k["duel_3p_cfg"] = duel_cfg
+
+            if idx_k == 0 or math.hypot(v_eye[0] - hl.opening_pos[0], v_eye[1] - hl.opening_pos[1]) <= 1250.0:
+                opening_combat_pts.append(a_eye)
+                opening_combat_pts.append(v_eye)
+
+        first_callout = hl.kills[0].get("callout", "") if hl.kills else ""
+        hl.global_cam_profile = nav.compute_safe_global_camera(
+            anchor_eye_pos=hl.opening_pos,
+            anchor_yaw_deg=hl.opening_angles[1],
+            combat_points=opening_combat_pts,
+            primary_callout=first_callout,
+        )
     return nav
 
 

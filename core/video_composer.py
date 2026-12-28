@@ -19,6 +19,7 @@ from typing import Callable
 
 import imageio_ffmpeg
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from .audio_engine import (
     SR,
@@ -38,7 +39,9 @@ from .config import (
     enforce_e_drive_temp,
     hidden_subprocess_kwargs,
 )
+from .demo_analyzer import MultiKillHighlight
 from .strategy_engine import EditSegmentSpec, HlaeTakeSpec, InterHighlightBridgePlan, RoundEditPlan
+from .styles import DirectorConfig, STYLE_TEMPLATES, get_segment_color_grade
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 OUT_FPS = 60
@@ -225,6 +228,181 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     ass_path.write_text("\n".join(lines) + "\n", encoding="utf-8-sig")
 
 
+def _load_font(size_px: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = (
+        ("msyhbd.ttc", "msyh.ttc", "segoeuib.ttf", "arialbd.ttf", "simhei.ttf")
+        if bold
+        else ("msyh.ttc", "segoeui.ttf", "arial.ttf", "simhei.ttf")
+    )
+    for fn in candidates:
+        try:
+            return ImageFont.truetype(fn, max(10, int(size_px)))
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def _render_mvp_rear_plaque_png(plaque_path: Path, meta: dict, play_w: int, play_h: int) -> Path:
+    """
+    Renders a broadcast-grade 3D-perspective slanted holographic MVP info backplate into the RIGHT-REAR
+    background zone (`x = 46%..94%`) behind the left-foreground low-angle upward-gaze protagonist (`x ~ 33%`).
+    """
+    img = Image.new("RGBA", (play_w, play_h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img, "RGBA")
+    sc = play_h / 1080.0
+    px = lambda v: int(round(v * sc))
+
+    # Right-rear background anchor box (leaves x = 0..45% completely clear for left-foreground protagonist!)
+    x0 = int(play_w * 0.465)
+    x1 = int(play_w * 0.945)
+    y0 = int(play_h * 0.165)
+    card_w = max(320, x1 - x0)
+    slant = px(26)  # 3D perspective italic shear
+
+    def _skew_poly(left: int, top: int, right: int, bottom: int, sk: int = slant) -> list[tuple[int, int]]:
+        return [(left + sk, top), (right + sk, top), (right, bottom), (left, bottom)]
+
+    # Subtle ambient depth shadow behind rear glass card
+    main_h = px(585)
+    d.polygon(_skew_poly(x0 + px(10), y0 + px(12), x1 + px(10), y0 + main_h + px(12)), fill=(3, 6, 12, 115))
+    # Main dark translucent tactical glass plate
+    d.polygon(_skew_poly(x0, y0, x1, y0 + main_h), fill=(9, 15, 26, 178), outline=(200, 138, 20, 215))
+
+    # Subtle internal holographic horizontal scanlines & corner reticles
+    for sy in range(y0 + px(18), y0 + main_h - px(12), px(16)):
+        prog = (sy - y0) / max(1, main_h)
+        sx_shift = int(round(slant * (1.0 - prog)))
+        d.line([(x0 + sx_shift + px(14), sy), (x1 + sx_shift - px(14), sy)], fill=(36, 56, 84, 38), width=1)
+
+    # Left glowing Amber-Gold 3D perspective spine rail
+    d.polygon(
+        [(x0 + slant, y0), (x0 + slant + px(9), y0), (x0 + px(9), y0 + main_h), (x0, y0 + main_h)],
+        fill=(255, 184, 0, 245),
+    )
+
+    f_rib = _load_font(px(23), bold=True)
+    f_rating = _load_font(px(24), bold=True)
+    hdr_txt = f"★ {meta.get('header_cn', '全场最佳  //  PLAY OF THE MATCH')}"
+    hb = d.textbbox((0, 0), hdr_txt, font=f_rib)
+    gold_tag_w = min(card_w - px(140), (hb[2] - hb[0]) + px(54))
+
+    # 1) Top Gold Skewed Ribbon: "★ 全场最佳 // PLAY OF THE MATCH" + Rating Stamp
+    rib_h = px(52)
+    d.polygon(_skew_poly(x0 + px(16), y0 + px(16), x1 - px(18), y0 + px(16) + rib_h, sk=px(8)), fill=(22, 33, 52, 230))
+    d.polygon(
+        _skew_poly(x0 + px(16), y0 + px(16), x0 + px(16) + gold_tag_w, y0 + px(16) + rib_h, sk=px(8)),
+        fill=(255, 184, 0, 245),
+    )
+    d.text((x0 + slant + px(28), y0 + px(25)), hdr_txt, font=f_rib, fill=(9, 13, 20, 255))
+
+    rating_txt = f"评级 {meta.get('rating', 'SSS')}"
+    rb = d.textbbox((0, 0), rating_txt, font=f_rating)
+    rw = rb[2] - rb[0]
+    d.text((x1 + slant - rw - px(34), y0 + px(24)), rating_txt, font=f_rating, fill=(0, 194, 255, 255))
+
+    # 2) Giant Protagonist ID + Team Side Pill
+    f_sub_cap = _load_font(px(16), bold=True)
+    d.text(
+        (x0 + slant + px(26), y0 + px(82)),
+        "PROTAGONIST  //  MVP PLAYER ID",
+        font=f_sub_cap,
+        fill=(148, 163, 184, 235),
+    )
+
+    player_name = str(meta.get("player_name", "PLAYER"))
+    name_sz = px(68)
+    f_name = _load_font(name_sz, bold=True)
+    max_name_w = card_w - px(195)
+    while name_sz > px(32):
+        nb = d.textbbox((0, 0), player_name, font=f_name)
+        if (nb[2] - nb[0]) <= max_name_w:
+            break
+        name_sz -= max(2, px(4))
+        f_name = _load_font(name_sz, bold=True)
+
+    ny = y0 + px(106)
+    # Deep shadow + crisp white-gold hero typography
+    d.text((x0 + slant + px(29), ny + px(4)), player_name, font=f_name, fill=(0, 0, 0, 210))
+    d.text((x0 + slant + px(26), ny), player_name, font=f_name, fill=(255, 250, 235, 255))
+
+    team_side = str(meta.get("team_side", "CT")).upper()
+    team_cn = str(meta.get("team_cn", "CT · 反恐精英"))
+    pill_col = (0, 194, 255, 235) if team_side == "CT" else (255, 184, 0, 235)
+    f_team = _load_font(px(18), bold=True)
+    tb = d.textbbox((0, 0), team_cn, font=f_team)
+    tw = tb[2] - tb[0] + px(26)
+    px_r = x1 + int(slant * 0.72) - px(26)
+    d.rounded_rectangle([px_r - tw, ny + px(16), px_r, ny + px(52)], radius=px(7), fill=(14, 24, 39, 240), outline=pill_col, width=max(1, px(2)))
+    d.text((px_r - tw + px(13), ny + px(22)), team_cn, font=f_team, fill=pill_col)
+
+    # Divider laser line with tactical crosshair node
+    div_y = y0 + px(202)
+    d.line([(x0 + int(slant * 0.65) + px(24), div_y), (x1 + int(slant * 0.65) - px(24), div_y)], fill=(0, 194, 255, 190), width=max(1, px(2)))
+    cx_dot = x0 + int(slant * 0.65) + px(34)
+    d.ellipse([cx_dot - px(5), div_y - px(5), cx_dot + px(5), div_y + px(5)], fill=(255, 184, 0, 255))
+
+    # 3) Four Rear-Side Structured Telemetry Cards (Weapon, Round Multi-Kill, Headshot/Clutch Stats, Map Zone)
+    rows = [
+        ("主战枪械  WEAPONRY", str(meta.get("weapons_label", "AK-47")), (255, 184, 0, 255), True),
+        ("高光战绩  HIGHLIGHT", str(meta.get("round_label", "")), (241, 245, 249, 255), False),
+        ("精准数据  COMBAT DATA", str(meta.get("stats_label", "")), (0, 212, 255, 255), False),
+        ("交战战区  BATTLEFIELD", f"{meta.get('arena_label', '')}   ·   战力分 {meta.get('score', 500)}", (203, 213, 225, 245), False),
+    ]
+
+    f_row_k = _load_font(px(15), bold=True)
+    f_row_v_big = _load_font(px(30), bold=True)
+    f_row_v = _load_font(px(23), bold=True)
+
+    cur_y = y0 + px(222)
+    row_h = px(76)
+    gap_y = px(12)
+
+    for idx_r, (k_lbl, v_lbl, v_col, is_weapon_row) in enumerate(rows):
+        h_use = px(84) if is_weapon_row else row_h
+        frac_top = (cur_y - y0) / max(1, main_h)
+        sx_row = int(round(slant * (1.0 - frac_top)))
+        rx0 = x0 + sx_row + px(22)
+        rx1 = x1 + sx_row - px(24)
+        bg_fill = (20, 31, 49, 215) if is_weapon_row else (14, 22, 36, 195)
+        b_col = (255, 184, 0, 200) if is_weapon_row else (38, 58, 88, 175)
+
+        d.polygon(_skew_poly(rx0, cur_y, rx1, cur_y + h_use, sk=px(6)), fill=bg_fill, outline=b_col)
+        # Left accent bar on each telemetry row
+        bar_c = (255, 184, 0, 255) if is_weapon_row else (0, 194, 255, 220)
+        d.polygon(
+            [(rx0 + px(6), cur_y), (rx0 + px(12), cur_y), (rx0 + px(6), cur_y + h_use), (rx0, cur_y + h_use)],
+            fill=bar_c,
+        )
+
+        d.text((rx0 + px(22), cur_y + px(8)), k_lbl, font=f_row_k, fill=(148, 163, 184, 230))
+        use_f = f_row_v_big if is_weapon_row else f_row_v
+        # Auto-trim or fit value text cleanly inside card width
+        val_txt = v_lbl
+        max_vw = (rx1 - rx0) - (px(120) if is_weapon_row else px(40))
+        if d.textbbox((0, 0), val_txt, font=use_f)[2] > max_vw:
+            use_f = _load_font(px(19), bold=True)
+        d.text((rx0 + px(22), cur_y + (px(33) if is_weapon_row else px(32))), val_txt, font=use_f, fill=v_col)
+
+        # Draw crisp vector tactical target reticle on the weapon row's right side
+        if is_weapon_row:
+            tcx = rx1 - px(48)
+            tcy = cur_y + h_use // 2 + px(2)
+            tr1, tr2 = px(22), px(11)
+            d.ellipse([tcx - tr1, tcy - tr1, tcx + tr1, tcy + tr1], outline=(255, 184, 0, 210), width=max(1, px(2)))
+            d.ellipse([tcx - tr2, tcy - tr2, tcx + tr2, tcy + tr2], outline=(0, 194, 255, 220), width=max(1, px(2)))
+            d.line([(tcx - px(28), tcy), (tcx - px(14), tcy)], fill=(255, 184, 0, 230), width=max(1, px(2)))
+            d.line([(tcx + px(14), tcy), (tcx + px(28), tcy)], fill=(255, 184, 0, 230), width=max(1, px(2)))
+            d.line([(tcx, tcy - px(28)), (tcx, tcy - px(14))], fill=(255, 184, 0, 230), width=max(1, px(2)))
+            d.line([(tcx, tcy + px(14)), (tcx, tcy + px(28))], fill=(255, 184, 0, 230), width=max(1, px(2)))
+            d.ellipse([tcx - px(3), tcy - px(3), tcx + px(3), tcy + px(3)], fill=(0, 194, 255, 255))
+
+        cur_y += h_use + gap_y
+
+    plaque_path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(plaque_path, format="PNG")
+    return plaque_path
+
+
 def _render_subclip(
     work_dir: Path,
     seg: EditSegmentSpec,
@@ -249,14 +427,8 @@ def _render_subclip(
     ]
     primary_imp_abs = impacts_abs[-1] if impacts_abs else None
 
-    if seg.kind == "ENEMY":
-        grade = "eq=contrast=1.06:saturation=0.94:brightness=-0.01,vignette=PI/5.2"
-    elif seg.kind in ("CAM_FLYTHROUGH", "CAM_BRIDGE_ORBIT"):
-        grade = "eq=contrast=1.09:saturation=1.16:brightness=-0.005,vignette=PI/4.6"
-    elif seg.kind in ("CAM_INTRO", "CLUTCH_CAM", "CAM_OUTRO"):
-        grade = "eq=contrast=1.08:saturation=1.14:brightness=-0.008,vignette=PI/5.0"
-    else:
-        grade = "eq=contrast=1.06:saturation=1.15:brightness=-0.003,unsharp=5:5:0.40:5:5:0.0,vignette=PI/5.8"
+    grade = get_segment_color_grade(getattr(seg, "color_grade_id", "classic_vivid"), seg.kind)
+    flash_amp = float(getattr(seg, "impact_flash_boost", 0.13))
 
     # Resolution & aspect filter: ZERO top/bottom crop, ZERO artificial black bars!
     if resolution_mode == "game_stretched_1080p":
@@ -269,6 +441,15 @@ def _render_subclip(
             scale_vf = f"scale={out_w}:{out_h},setsar=1:1"
         else:
             scale_vf = "setsar=1:1"
+
+    plaque_png: Path | None = None
+    if seg.kind == "MVP_SHOWCASE" and getattr(seg, "mvp_plaque_meta", None):
+        plaque_png = _render_mvp_rear_plaque_png(
+            work_dir / f"{seg.seg_id}_plaque.png",
+            seg.mvp_plaque_meta,
+            out_w,
+            out_h,
+        )
 
     pieces = []
     if primary_imp_abs is not None and seg.slowmo_window is not None:
@@ -283,7 +464,8 @@ def _render_subclip(
                 pieces.append((s1, t_out, 1.0, False))
 
     if not pieces:
-        pieces = [(t_in, t_out, 1.0, primary_imp_abs is not None)]
+        uni_spd = max(0.25, min(1.5, float(getattr(seg, "uniform_speed", 1.0))))
+        pieces = [(t_in, t_out, uni_spd, primary_imp_abs is not None)]
 
     part_vids = []
     part_wavs = []
@@ -301,7 +483,7 @@ def _render_subclip(
         flash_expr = ""
         if do_flash and primary_imp_abs is not None:
             local_imp = max(0.0, (primary_imp_abs - p0) / spd)
-            flash_expr = f",eq=brightness='0.13*exp(-14*max(0,t-{local_imp:.3f}))':eval=frame"
+            flash_expr = f",eq=brightness='{flash_amp:.3f}*exp(-14*max(0,t-{local_imp:.3f}))':eval=frame"
 
         if abs(spd - 1.0) < 1e-3 and capture_fps >= 100:
             vf = (
@@ -322,15 +504,39 @@ def _render_subclip(
                 f"{scale_vf},{grade}{flash_expr},format=yuv420p"
             )
 
-        _run_ffmpeg(
-            [
-                FFMPEG, "-y", "-i", str(vid_path),
-                "-vf", vf, "-an",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
-                str(pv),
-            ],
-            desc=f"subclip {seg.seg_id}_{idx}",
-        )
+        out_d = (p1 - p0) / spd
+        if plaque_png is not None and idx == 0:
+            fo_st = max(0.55, out_d - 0.42)
+            fc = (
+                f"[0:v]{vf}[base];"
+                f"[1:v]format=rgba,"
+                f"fade=t=in:st=0.14:d=0.38:alpha=1,"
+                f"fade=t=out:st={fo_st:.3f}:d=0.32:alpha=1[ov];"
+                f"[base][ov]overlay=x='if(lt(t\\,0.48)\\,44*pow(1-t/0.48\\,2)\\,0)':y=0:shortest=1,"
+                f"format=yuv420p[vout]"
+            )
+            _run_ffmpeg(
+                [
+                    FFMPEG, "-y",
+                    "-i", str(vid_path),
+                    "-loop", "1", "-t", f"{out_d + 0.50:.3f}", "-i", str(plaque_png),
+                    "-filter_complex", fc,
+                    "-map", "[vout]", "-an",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
+                    str(pv),
+                ],
+                desc=f"subclip_mvp_plaque {seg.seg_id}",
+            )
+        else:
+            _run_ffmpeg(
+                [
+                    FFMPEG, "-y", "-i", str(vid_path),
+                    "-vf", vf, "-an",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
+                    str(pv),
+                ],
+                desc=f"subclip {seg.seg_id}_{idx}",
+            )
         part_vids.append(pv)
 
         out_d = (p1 - p0) / spd
@@ -378,7 +584,12 @@ def _render_subclip(
 
 
 _SEG_KIND_LABELS = {
+    "MVP_SHOWCASE": "全场最佳低机位仰拍慢镜+后侧铭牌",
     "CAM_INTRO": "开场 120°弧线环绕入眼",
+    "CAM_GLOBAL_DROP": "开场全局高空鸟瞰俯冲入眼",
+    "CAM_OTS_INTRO": "开场越肩战术潜行推进",
+    "CAM_GLOBAL_OVERVIEW": "交火全局战场态势俯瞰",
+    "DUEL_3P": "对枪第三人称双人同框博弈",
     "CAM_BRIDGE_ORBIT": "跨多杀移步接120°弧线入眼",
     "CAM_OUTRO": "终章高空拉远凝视目标",
     "CAM_FLYTHROUGH": "跨多杀 3D 移步换境",
@@ -580,6 +791,14 @@ def compose_single_round(
         if seg.kind == "CAM_FLYTHROUGH":
             arr *= 0.42
             flythrough_ranges.append((item["start"], item["end"]))
+        elif seg.kind == "MVP_SHOWCASE":
+            arr *= 0.46
+            # Add a deep heroic opening 808 sub-drop right as the rear-side MVP plaque locks in!
+            impact_times.append((item["start"] + 0.22, 0.95))
+            flythrough_ranges.append((item["start"], min(item["end"], item["start"] + 1.4)))
+        elif seg.kind in ("CAM_GLOBAL_DROP", "CAM_GLOBAL_OVERVIEW"):
+            arr *= 0.50
+            flythrough_ranges.append((item["start"], item["end"]))
         elif seg.kind == "CAM_BRIDGE_ORBIT":
             arr *= 0.52
             seg_span = item["end"] - item["start"]
@@ -613,7 +832,10 @@ def compose_single_round(
 
         st = item["start"] + 0.06
         en = item["end"] - 0.08
-        if seg.kind == "CAM_INTRO":
+        if seg.kind == "MVP_SHOWCASE":
+            # Rear-side holographic plaque carries the primary ID/weapon/stats; add only a subtle top-left lens caption
+            ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(200,220)}" + seg.pov_title})
+        elif seg.kind in ("CAM_INTRO", "CAM_GLOBAL_DROP", "CAM_OTS_INTRO"):
             ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(180,150)}" + seg.pov_title})
             if seg.hero_title:
                 ass_events.append({
@@ -630,6 +852,34 @@ def compose_single_round(
                     "style": "HeroSub",
                     "layer": 2,
                     "text": r"{\fad(260,200)}" + seg.hero_sub,
+                })
+        elif seg.kind == "CAM_GLOBAL_OVERVIEW":
+            ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(150,150)}" + seg.pov_title})
+        elif seg.kind == "DUEL_3P":
+            ass_events.append({"start": st, "end": en, "style": "PovPlayer", "text": r"{\fad(110,110)}" + seg.pov_title})
+            if seg.pov_sub:
+                ass_events.append({
+                    "start": st,
+                    "end": en,
+                    "style": "PovPlayerTag",
+                    "text": r"{\fad(110,110)}★ THIRD-PERSON DUEL  " + seg.pov_sub,
+                })
+            imp_anchor = item["impacts"][-1] if item["impacts"] else (item["start"] + 0.5)
+            if seg.kill_banner:
+                ass_events.append({
+                    "start": imp_anchor,
+                    "end": max(imp_anchor + 0.78, en),
+                    "style": "KillStamp",
+                    "layer": 3,
+                    "text": r"{\fad(40,200)\fscx126\fscy126\t(0,95,\fscx100\fscy100)}" + seg.kill_banner,
+                })
+            if seg.hero_title:
+                ass_events.append({
+                    "start": imp_anchor + 0.38,
+                    "end": max(imp_anchor + 1.0, en),
+                    "style": "HeroTitle",
+                    "layer": 3,
+                    "text": r"{\fad(200,360)}" + seg.hero_title,
                 })
         elif seg.kind == "CAM_BRIDGE_ORBIT":
             seg_d = max(1.0, item["end"] - item["start"])
@@ -822,20 +1072,51 @@ def _build_master_collection_plan(
 ) -> RoundEditPlan:
     """
     Combines multiple multi-kill RoundEditPlans into one unbroken continuous timeline:
-    - Round 1 opens with 120-deg Vertical-Arc Orbit -> 1st-Person POV;
-    - Between Round i and Round i+1: unified single-take 'CAM_BRIDGE_ORBIT' REPLACES Round i+1's separate CAM_INTRO
-      (zero double-orbit, zero flash cut — flies directly onto the moving target player's 120-deg arc into 1st-Person!);
-    - Only the VERY LAST kill of the final round plays 'CAM_OUTRO' (aerial crane pullback gazing at target -> fade to black).
+    - Hoists the #1 Match MVP's 'MVP_SHOWCASE' (if enabled in the chosen style) right to the grand opening
+      of the Master Collection ('🏆 全场最佳 // PLAY OF THE MATCH' cold-open hero showcase + rear-side plaque);
+    - Between Round i and Round i+1: unified single-take 'CAM_BRIDGE_ORBIT' REPLACES Round i+1's standalone intro;
+    - Only the VERY LAST kill of the final round plays 'CAM_OUTRO' (aerial crane pullback -> fade to black).
     """
     bridge_map = {br.to_highlight.highlight_id: br for br in inter_bridges}
     all_takes: list[HlaeTakeSpec] = []
     master_segs: list[EditSegmentSpec] = []
     n_plans = len(plans)
 
+    for pl in plans:
+        all_takes.extend(pl.takes)
+
+    # Check if any selected round carries an MVP_SHOWCASE segment; hoist the #1 highest-scoring MVP to collection start!
+    mvp_candidates: list[tuple[float, MultiKillHighlight, EditSegmentSpec]] = []
+    for pl in plans:
+        for s in pl.segments:
+            if s.kind == "MVP_SHOWCASE":
+                mvp_candidates.append((pl.highlight.score, pl.highlight, s))
+                break
+
+    hoisted_mvp_present = False
+    if mvp_candidates:
+        mvp_candidates.sort(key=lambda item: item[0], reverse=True)
+        _, best_hl, best_mvp_seg = mvp_candidates[0]
+        updated_meta = dict(best_mvp_seg.mvp_plaque_meta or {})
+        updated_meta["header_cn"] = "全场最佳  //  PLAY OF THE MATCH"
+        cold_open_title = f"★ 全场最佳开篇特写 · {best_hl.player_name} (第 {best_hl.round_num} 回合 {best_hl.kill_count}杀高光)"
+        master_segs.append(
+            replace(
+                best_mvp_seg,
+                seg_id="mc_00_match_mvp_showcase",
+                pov_title=cold_open_title,
+                transition_out="zoomin",
+                transition_dur=0.22,
+                mvp_plaque_meta=updated_meta,
+            )
+        )
+        hoisted_mvp_present = True
+
+    standalone_intro_kinds = {"CAM_INTRO", "CAM_GLOBAL_DROP", "CAM_OTS_INTRO"}
+
     for idx, pl in enumerate(plans):
         is_last_plan = idx == (n_plans - 1)
         has_in_bridge = (idx > 0) and (pl.highlight.highlight_id in bridge_map)
-        all_takes.extend(pl.takes)
 
         if has_in_bridge:
             br = bridge_map[pl.highlight.highlight_id]
@@ -851,17 +1132,32 @@ def _build_master_collection_plan(
         elif idx > 0 and master_segs:
             master_segs[-1] = replace(master_segs[-1], transition_out="fadewhite", transition_dur=0.18)
 
+        round_first_added = False
         for s in pl.segments:
-            # Replace standalone CAM_INTRO on rounds 2..N with the single-take CAM_BRIDGE_ORBIT above!
-            if has_in_bridge and s.kind == "CAM_INTRO":
+            if s.kind == "MVP_SHOWCASE":
+                # Already hoisted the single authoritative Match MVP Showcase to Segment 0
                 continue
-            # Only run the soaring aerial crane pullback + fade-to-black after the VERY LAST kill of the collection!
+            if has_in_bridge and s.kind in standalone_intro_kinds:
+                continue
+            if has_in_bridge and s.kind == "CAM_GLOBAL_OVERVIEW" and s.seg_id.endswith("_global_est"):
+                continue
             if (not is_last_plan) and s.kind == "CAM_OUTRO":
                 continue
-            master_segs.append(replace(s, seg_id=f"mc_{idx:02d}_{s.seg_id}"))
+
+            seg_copy = replace(s, seg_id=f"mc_{idx:02d}_{s.seg_id}")
+            # If Round 1 originally relied on MVP_SHOWCASE for its round title and MVP_SHOWCASE came from another round,
+            # ensure Round 1's opening combat shot announces Round 1 cleanly!
+            if idx == 0 and (not round_first_added) and hoisted_mvp_present and not seg_copy.hero_title:
+                hl0 = pl.highlight
+                seg_copy = replace(
+                    seg_copy,
+                    hero_title=f"{hl0.player_name}  ·  第 {hl0.round_num} 回合 {hl0.kill_count}杀高光",
+                )
+            master_segs.append(seg_copy)
+            round_first_added = True
 
     base_hl = replace(plans[0].highlight, highlight_id=f"MASTER_COLLECTION_{len(plans)}")
-    return RoundEditPlan(highlight=base_hl, takes=all_takes, segments=master_segs)
+    return RoundEditPlan(highlight=base_hl, takes=all_takes, segments=master_segs, style_id=plans[0].style_id)
 
 
 def compose_export_pipeline(
@@ -901,6 +1197,9 @@ def compose_export_pipeline(
 
     ts_tag = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe_name = lambda s: re.sub(r'[<>:"/\\|?*]+', "_", s).strip("_")
+    active_style_id = plans[0].style_id if plans else "classic_tactical"
+    style_prof = STYLE_TEMPLATES.get(active_style_id, STYLE_TEMPLATES["classic_tactical"])
+    style_file_tag = "" if active_style_id == "classic_tactical" else f"_{safe_name(style_prof.badge)}"
 
     per_round_files: list[Path] = []
     final_outputs: list[Path] = []
@@ -923,7 +1222,7 @@ def compose_export_pipeline(
             r_width = (1.0 / max(1, n_plans)) * split_span
             scope_lbl = f"独立分片 [{idx + 1}/{n_plans} · R{hl.round_num} {hl.kill_count}K]"
 
-            fname = f"{hl.map_name}_R{hl.round_num:02d}_{safe_name(hl.player_name)}_{hl.kill_count}K_{ts_tag}.mp4"
+            fname = f"{hl.map_name}_R{hl.round_num:02d}_{safe_name(hl.player_name)}_{hl.kill_count}K{style_file_tag}_{ts_tag}.mp4"
             target_path = output_dir / fname
 
             out_f = compose_single_round(
@@ -951,7 +1250,7 @@ def compose_export_pipeline(
         players_set = {p.highlight.player_name for p in plans}
         who_tag = safe_name(next(iter(players_set))) if len(players_set) == 1 else "全场多玩家"
         map_tag = plans[0].highlight.map_name
-        merged_name = f"{map_tag}_{who_tag}_3K+高光合集_共{n_plans}段_{ts_tag}.mp4"
+        merged_name = f"{map_tag}_{who_tag}_3K+高光合集_共{n_plans}段{style_file_tag}_{ts_tag}.mp4"
         merged_path = output_dir / merged_name
 
         if bridges:

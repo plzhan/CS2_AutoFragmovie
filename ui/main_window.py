@@ -43,7 +43,23 @@ from core.music_search import (
     download_online_track,
     search_online_tracks,
 )
-from core.strategy_engine import build_inter_multikill_bridges, build_round_edit_plan, fmt_weapon
+from core.strategy_engine import (
+    build_inter_multikill_bridges,
+    build_round_edit_plan,
+    fmt_weapon,
+    preview_highlight_camera_tags,
+    qualifies_for_duel_3p,
+    qualifies_for_enemy_pov,
+)
+from core.styles import (
+    COLOR_GRADE_LABELS,
+    COLOR_LABEL_TO_ID,
+    INTRO_LABEL_TO_MODE,
+    INTRO_MODE_LABELS,
+    ORDERED_STYLE_IDS,
+    STYLE_TEMPLATES,
+    DirectorConfig,
+)
 from core.video_composer import compose_export_pipeline
 
 ctk.set_appearance_mode("Dark")
@@ -377,15 +393,21 @@ class AutoFragmovieApp(ctk.CTk):
         self._bg_pil: Image.Image | None = None
         self._bg_resize_after_id: str | None = None
         self._task_start_ts: float | None = None
+        self._applying_template_ui: bool = False
+        self._style_buttons: dict[str, ctk.CTkButton] = {}
+        self._card_cam_labels: list[tuple[MultiKillHighlight, bool, ctk.CTkLabel]] = []
+        self.active_style_id: str = str(self.settings.get("style_id", "classic_tactical") or "classic_tactical")
+        if self.active_style_id not in STYLE_TEMPLATES:
+            self.active_style_id = "classic_tactical"
 
         try:
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CS2.AutoFragmovie.Studio.1.0")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CS2.AutoFragmovie.Studio.2.0")
         except Exception:
             pass
 
-        self.title("CS2 高光自动剪辑器 // COUNTER-STRIKE 2 FRAGMOVIE STUDIO (官匹 · 5E · 完美)")
-        self.geometry("1320x860")
-        self.minsize(1160, 780)
+        self.title("CS2 高光自动剪辑器 v2.0 // DIRECTOR STUDIO · 7大电影风格与模块化镜头工作台 (官匹 · 5E · 完美)")
+        self.geometry("1380x900")
+        self.minsize(1200, 800)
         self.configure(fg_color=BG_DARK)
         ico_file = UI_ASSETS_DIR / "cs2_icon.ico"
         if ico_file.exists():
@@ -465,13 +487,32 @@ class AutoFragmovieApp(ctk.CTk):
             font=("Microsoft YaHei UI", 21, "bold"),
             text_color=ACCENT_GOLD,
         ).pack(side="left")
-        ver_tag = f"v{self.client_patch['patch_str']}" if self.client_patch.get("patch_str") else "CS2"
         ctk.CTkLabel(
             title_box,
-            text=f"  [ {ver_tag} · 官匹 / 5E / 完美 ]  零AI多视角 · 3D移步换境",
+            text=" DIRECTOR v2.0 ",
+            corner_radius=5,
+            fg_color="#261D0A",
+            text_color=ACCENT_GOLD,
+            font=("Consolas", 11, "bold"),
+        ).pack(side="left", padx=(8, 4), pady=(2, 0))
+        ver_tag = f"CS2 v{self.client_patch['patch_str']}" if self.client_patch.get("patch_str") else "CS2"
+        ctk.CTkLabel(
+            title_box,
+            text=f" [ {ver_tag} · 官匹/5E/完美 ] ",
             font=("Microsoft YaHei UI", 12, "bold"),
             text_color=ACCENT_CYAN,
-        ).pack(side="left", padx=(6, 0), pady=(3, 0))
+        ).pack(side="left", padx=(2, 4), pady=(2, 0))
+
+        init_prof = STYLE_TEMPLATES[self.active_style_id]
+        self.lbl_header_style = ctk.CTkLabel(
+            title_box,
+            text=f"  当前模板: {init_prof.short_btn_label}  ",
+            corner_radius=6,
+            fg_color="#162235",
+            text_color=init_prof.accent_hex,
+            font=("Microsoft YaHei UI", 11, "bold"),
+        )
+        self.lbl_header_style.pack(side="left", padx=(4, 0), pady=(2, 0))
 
         quota_box = ctk.CTkFrame(header, fg_color="transparent")
         quota_box.grid(row=0, column=2, padx=14, pady=8, sticky="e")
@@ -769,27 +810,264 @@ class AutoFragmovieApp(ctk.CTk):
         right.grid(row=0, column=1, padx=(6, 0), sticky="nsew")
         right.grid_columnconfigure(0, weight=1)
 
+        hdr_row = ctk.CTkFrame(right, fg_color="transparent")
+        hdr_row.grid(row=0, column=0, padx=14, pady=(8, 4), sticky="ew")
         ctk.CTkLabel(
-            right,
-            text="⚙ 战术导演策略与在线曲库接口",
+            hdr_row,
+            text="🎬 战术导演风格工作台 & 在线曲库",
             font=("Microsoft YaHei UI", 15, "bold"),
             text_color=ACCENT_GOLD,
-        ).grid(row=0, column=0, padx=14, pady=(9, 6), sticky="w")
+        ).pack(side="left")
+        ctk.CTkLabel(
+            hdr_row,
+            text="7大模板一键套用 · 镜头元素可自由微调",
+            font=("Microsoft YaHei UI", 11),
+            text_color=TEXT_MUTED,
+        ).pack(side="right", pady=(2, 0))
 
-        # Section 1: Export Mode & Fullscreen-Windowed 4:3 Stretched Resolution
-        sec1 = self._make_section(right, 1, "1. 导出合集模式 & 全屏窗口拉伸画幅")
+        # ==================================================================
+        # Section 1: 7 Cinematic Style Templates (One-Click Visual Deck)
+        # ==================================================================
+        sec_style = self._make_section(right, 1, "1. 电影级剪辑风格模板库（一键套用预设 · 共 7 种风格）")
+
+        grid_row1 = ctk.CTkFrame(sec_style, fg_color="transparent")
+        grid_row1.pack(fill="x", padx=10, pady=(4, 3))
+        for col_i in range(4):
+            grid_row1.grid_columnconfigure(col_i, weight=1)
+
+        grid_row2 = ctk.CTkFrame(sec_style, fg_color="transparent")
+        grid_row2.pack(fill="x", padx=10, pady=(0, 6))
+        for col_i in range(3):
+            grid_row2.grid_columnconfigure(col_i, weight=1)
+
+        self._style_buttons.clear()
+        for idx_s, sid in enumerate(ORDERED_STYLE_IDS):
+            prof = STYLE_TEMPLATES[sid]
+            row_parent = grid_row1 if idx_s < 4 else grid_row2
+            col_pos = idx_s if idx_s < 4 else (idx_s - 4)
+            btn = ctk.CTkButton(
+                row_parent,
+                text=prof.short_btn_label,
+                height=30,
+                corner_radius=6,
+                fg_color="#162032",
+                hover_color="#243552",
+                border_width=1,
+                border_color="#2B3D5B",
+                text_color=TEXT_MAIN,
+                font=("Microsoft YaHei UI", 11, "bold"),
+                command=lambda s_key=sid: self._on_select_style_template(s_key, apply_preset_values=True),
+            )
+            btn.grid(row=0, column=col_pos, padx=2, pady=1, sticky="ew")
+            self._style_buttons[sid] = btn
+
+        # Style Blueprint Info Card
+        self.frm_style_blueprint = ctk.CTkFrame(
+            sec_style,
+            fg_color="#0E1624",
+            corner_radius=7,
+            border_width=1,
+            border_color=ACCENT_CYAN,
+        )
+        self.frm_style_blueprint.pack(fill="x", padx=10, pady=(0, 8))
+
+        bp_top = ctk.CTkFrame(self.frm_style_blueprint, fg_color="transparent")
+        bp_top.pack(fill="x", padx=10, pady=(6, 2))
+
+        self.lbl_style_title = ctk.CTkLabel(
+            bp_top,
+            text="",
+            font=("Microsoft YaHei UI", 12, "bold"),
+            text_color=ACCENT_GOLD,
+        )
+        self.lbl_style_title.pack(side="left")
+
+        self.lbl_style_badge = ctk.CTkLabel(
+            bp_top,
+            text="",
+            corner_radius=4,
+            fg_color="#1B2A44",
+            text_color=ACCENT_CYAN,
+            font=("Microsoft YaHei UI", 10, "bold"),
+        )
+        self.lbl_style_badge.pack(side="left", padx=(6, 0))
+
+        self.btn_reset_style = ctk.CTkButton(
+            bp_top,
+            text="↺ 恢复默认参数",
+            width=86,
+            height=22,
+            fg_color="#1E293B",
+            hover_color="#334155",
+            font=("Microsoft YaHei UI", 10),
+            command=lambda: self._on_select_style_template(self.active_style_id, apply_preset_values=True),
+        )
+        self.btn_reset_style.pack(side="right", padx=(4, 0))
+
+        self.btn_style_bgm = ctk.CTkButton(
+            bp_top,
+            text="♪ 搜推荐战歌",
+            width=84,
+            height=22,
+            fg_color="#0F766E",
+            hover_color="#0D9488",
+            font=("Microsoft YaHei UI", 10, "bold"),
+            command=self._on_search_recommended_style_bgm,
+        )
+        self.btn_style_bgm.pack(side="right")
+
+        self.lbl_style_desc = ctk.CTkLabel(
+            self.frm_style_blueprint,
+            text="",
+            font=("Microsoft YaHei UI", 11),
+            text_color="#CBD5E1",
+            justify="left",
+            anchor="w",
+            wraplength=435,
+        )
+        self.lbl_style_desc.pack(fill="x", padx=10, pady=(1, 2))
+
+        self.lbl_style_recipe = ctk.CTkLabel(
+            self.frm_style_blueprint,
+            text="",
+            font=("Microsoft YaHei UI", 10, "bold"),
+            text_color=ACCENT_CYAN,
+            justify="left",
+            anchor="w",
+            wraplength=435,
+        )
+        self.lbl_style_recipe.pack(fill="x", padx=10, pady=(0, 7))
+
+        # ==================================================================
+        # Section 2: Composable Shot-Strategy Elements (Modular Parameters)
+        # ==================================================================
+        sec_mod = self._make_section(right, 2, "2. 镜头策略元素组合矩阵（模板自动配置 · 可自由开关微调）")
+
+        intro_row = ctk.CTkFrame(sec_mod, fg_color="transparent")
+        intro_row.pack(fill="x", padx=12, pady=(4, 4))
+        ctk.CTkLabel(
+            intro_row,
+            text="开场镜头:",
+            width=64,
+            anchor="w",
+            font=("Microsoft YaHei UI", 11, "bold"),
+            text_color=TEXT_MUTED,
+        ).pack(side="left")
+
+        init_intro_code = self.settings.get("intro_mode", STYLE_TEMPLATES[self.active_style_id].intro_mode)
+        self.var_intro_mode = tk.StringVar(
+            value=INTRO_MODE_LABELS.get(init_intro_code, INTRO_MODE_LABELS["orbit_120"])
+        )
+        self.cmb_intro_mode = ctk.CTkOptionMenu(
+            intro_row,
+            variable=self.var_intro_mode,
+            values=list(INTRO_MODE_LABELS.values()),
+            height=27,
+            fg_color="#1E293B",
+            button_color="#334155",
+            font=("Microsoft YaHei UI", 11),
+            command=lambda _: self._on_modular_element_tweaked(),
+        )
+        self.cmb_intro_mode.pack(side="left", fill="x", expand=True)
+
+        # 2x3 Orthogonal Camera Element Switches
+        sw_grid = ctk.CTkFrame(sec_mod, fg_color="#0E1523", corner_radius=6, border_width=1, border_color="#1B2840")
+        sw_grid.pack(fill="x", padx=12, pady=(2, 5))
+        sw_grid.grid_columnconfigure(0, weight=1)
+        sw_grid.grid_columnconfigure(1, weight=1)
+
+        base_dcfg = DirectorConfig.from_settings(self.settings)
+        self.var_mvp_showcase = tk.BooleanVar(value=base_dcfg.enable_mvp_showcase)
+        self.var_duel_3p = tk.BooleanVar(value=base_dcfg.enable_duel_3p)
+        self.var_global_overview = tk.BooleanVar(value=base_dcfg.enable_global_overview)
+        self.var_enemy_pov = tk.BooleanVar(value=base_dcfg.enable_enemy_pov)
+        self.var_3d_cam = tk.BooleanVar(value=base_dcfg.enable_inter_bridge)
+        self.var_outro_pullback = tk.BooleanVar(value=base_dcfg.enable_outro_pullback)
+
+        switch_specs = [
+            (0, 0, "🏆 全场最佳仰拍+后侧铭牌", self.var_mvp_showcase, ACCENT_GOLD),
+            (0, 1, "⚔️ 对枪过程第三视角同框", self.var_duel_3p, "#F97316"),
+            (1, 0, "🦅 交火全局战场态势俯瞰", self.var_global_overview, ACCENT_CYAN),
+            (1, 1, "👁 穿插敌方受击第一视角", self.var_enemy_pov, ACCENT_CYAN),
+            (2, 0, "🌐 跨多杀 3D 移步换境", self.var_3d_cam, ACCENT_GREEN),
+            (2, 1, "🌅 终章高空拉升+黑屏淡出", self.var_outro_pullback, ACCENT_PURPLE),
+        ]
+        for r_i, c_i, sw_txt, sw_var, sw_col in switch_specs:
+            ctk.CTkSwitch(
+                sw_grid,
+                text=sw_txt,
+                variable=sw_var,
+                progress_color=sw_col,
+                font=("Microsoft YaHei UI", 11),
+                command=self._on_modular_element_tweaked,
+            ).grid(row=r_i, column=c_i, padx=8, pady=5, sticky="w")
+
+        grade_row = ctk.CTkFrame(sec_mod, fg_color="transparent")
+        grade_row.pack(fill="x", padx=12, pady=(2, 4))
+        ctk.CTkLabel(
+            grade_row,
+            text="电影调色:",
+            width=64,
+            anchor="w",
+            font=("Microsoft YaHei UI", 11, "bold"),
+            text_color=TEXT_MUTED,
+        ).pack(side="left")
+        self.var_color_grade = tk.StringVar(
+            value=COLOR_GRADE_LABELS.get(base_dcfg.color_grade_id, COLOR_GRADE_LABELS["classic_vivid"])
+        )
+        ctk.CTkOptionMenu(
+            grade_row,
+            variable=self.var_color_grade,
+            values=list(COLOR_GRADE_LABELS.values()),
+            height=27,
+            fg_color="#1E293B",
+            button_color="#334155",
+            font=("Microsoft YaHei UI", 11),
+            command=lambda _: self._on_modular_element_tweaked(),
+        ).pack(side="left", fill="x", expand=True)
+
+        sl_row = ctk.CTkFrame(sec_mod, fg_color="transparent")
+        sl_row.pack(fill="x", padx=12, pady=(1, 1))
+        ctk.CTkLabel(sl_row, text="爆头慢放倍率:", font=("Microsoft YaHei UI", 11), text_color=TEXT_MUTED).pack(side="left")
+        init_slow = float(base_dcfg.slowmo_factor)
+        self.lbl_slow_val = ctk.CTkLabel(
+            sl_row,
+            text=self._fmt_slow_text(init_slow),
+            font=("Microsoft YaHei UI", 11, "bold"),
+            text_color=ACCENT_GOLD,
+        )
+        self.lbl_slow_val.pack(side="right")
+
+        self.var_slowmo = tk.DoubleVar(value=init_slow)
+        ctk.CTkSlider(
+            sec_mod,
+            from_=0.35,
+            to=1.00,
+            number_of_steps=13,
+            variable=self.var_slowmo,
+            progress_color=ACCENT_CYAN,
+            command=lambda v: (
+                self.lbl_slow_val.configure(text=self._fmt_slow_text(float(v))),
+                self._on_modular_element_tweaked(),
+            ),
+        ).pack(fill="x", padx=12, pady=(1, 7))
+
+        # ==================================================================
+        # Section 3: Export Mode, Fullscreen 4:3 Stretched Resolution & FPS
+        # ==================================================================
+        sec1 = self._make_section(right, 3, "3. 导出合集模式、原生全屏 4:3 拉伸画幅 & 帧率")
         default_exp_lbl = EXPORT_CODE_TO_LABEL.get(self.settings.get("export_mode", "both"), "同时输出 (独立分片 + 合并总合集)")
         self.var_export_mode = tk.StringVar(value=default_exp_lbl)
         ctk.CTkOptionMenu(
             sec1,
             variable=self.var_export_mode,
             values=list(EXPORT_MODE_LABELS.keys()),
-            height=29,
+            height=28,
             fg_color="#1E293B",
             button_color=ACCENT_CYAN,
             button_hover_color=ACCENT_CYAN_HOVER,
             font=("Microsoft YaHei UI", 12, "bold"),
-        ).pack(fill="x", padx=12, pady=(4, 5))
+        ).pack(fill="x", padx=12, pady=(4, 4))
 
         default_res_lbl = self.res_code_to_label.get(
             self.settings.get("resolution_mode", "game_stretched_1080p"),
@@ -800,59 +1078,15 @@ class AutoFragmovieApp(ctk.CTk):
             sec1,
             variable=self.var_res_mode,
             values=list(self.res_label_to_code.keys()),
-            height=29,
+            height=28,
             fg_color="#1E293B",
             button_color="#334155",
             font=("Microsoft YaHei UI", 11),
-        ).pack(fill="x", padx=12, pady=(0, 8))
+        ).pack(fill="x", padx=12, pady=(0, 5))
 
-        # Section 2: Multi-POV, 3D Fly-Through & Smooth FPS
-        sec2 = self._make_section(right, 2, "2. 多视角与 3D 移步换境策略")
-
-        self.var_enemy_pov = tk.BooleanVar(value=bool(self.settings.get("enable_enemy_pov", True)))
-        ctk.CTkSwitch(
-            sec2,
-            text="穿插敌方第一视角（正面对枪/先手反杀自动甩镜切入）",
-            variable=self.var_enemy_pov,
-            progress_color=ACCENT_CYAN,
-            font=("Microsoft YaHei UI", 12),
-        ).pack(anchor="w", padx=12, pady=(4, 5))
-
-        self.var_3d_cam = tk.BooleanVar(value=bool(self.settings.get("enable_3d_cam", True)))
-        ctk.CTkSwitch(
-            sec2,
-            text="启用 120°高低弧环绕入眼 · 跨多杀一镜移步 & 终章拉升俯瞰",
-            variable=self.var_3d_cam,
-            progress_color=ACCENT_CYAN,
-            font=("Microsoft YaHei UI", 12),
-        ).pack(anchor="w", padx=12, pady=(1, 6))
-
-        sl_row = ctk.CTkFrame(sec2, fg_color="transparent")
-        sl_row.pack(fill="x", padx=12, pady=(1, 1))
-        ctk.CTkLabel(sl_row, text="爆头慢放倍率:", font=("Microsoft YaHei UI", 12), text_color=TEXT_MUTED).pack(side="left")
-        init_slow = float(self.settings.get("slowmo_factor", 0.48))
-        self.lbl_slow_val = ctk.CTkLabel(
-            sl_row,
-            text=self._fmt_slow_text(init_slow),
-            font=("Microsoft YaHei UI", 12, "bold"),
-            text_color=ACCENT_GOLD,
-        )
-        self.lbl_slow_val.pack(side="right")
-
-        self.var_slowmo = tk.DoubleVar(value=init_slow)
-        ctk.CTkSlider(
-            sec2,
-            from_=0.35,
-            to=1.00,
-            number_of_steps=13,
-            variable=self.var_slowmo,
-            progress_color=ACCENT_CYAN,
-            command=lambda v: self.lbl_slow_val.configure(text=self._fmt_slow_text(float(v))),
-        ).pack(fill="x", padx=12, pady=(1, 6))
-
-        fps_row = ctk.CTkFrame(sec2, fg_color="transparent")
-        fps_row.pack(fill="x", padx=12, pady=(1, 8))
-        ctk.CTkLabel(fps_row, text="CS2 录制流畅度:", font=("Microsoft YaHei UI", 12), text_color=TEXT_MUTED).pack(side="left")
+        fps_row = ctk.CTkFrame(sec1, fg_color="transparent")
+        fps_row.pack(fill="x", padx=12, pady=(0, 7))
+        ctk.CTkLabel(fps_row, text="CS2 录制流畅度:", font=("Microsoft YaHei UI", 11), text_color=TEXT_MUTED).pack(side="left")
         init_fps = "120 FPS 超采" if int(self.settings.get("capture_fps", 60)) >= 100 else "60 FPS 流畅推荐"
         self.var_fps_mode = tk.StringVar(value=init_fps)
         ctk.CTkSegmentedButton(
@@ -863,8 +1097,10 @@ class AutoFragmovieApp(ctk.CTk):
             font=("Microsoft YaHei UI", 11),
         ).pack(side="right")
 
-        # Section 3: Audio + Online Free Music Search / Preview / Local Material Download
-        sec3 = self._make_section(right, 3, "3. 配乐踩点 & 联网免费搜歌试听下载")
+        # ==================================================================
+        # Section 4: Audio + Online Free Music Search / Preview / Download
+        # ==================================================================
+        sec3 = self._make_section(right, 4, "4. 配乐踩点 & 联网免费搜歌试听下载")
 
         init_bgm_lbl = "使用本地/已下载音乐踩点" if self.settings.get("bgm_mode") == "custom" else "内置808战歌+残局心跳"
         self.var_bgm_mode = tk.StringVar(value=init_bgm_lbl)
@@ -1020,8 +1256,8 @@ class AutoFragmovieApp(ctk.CTk):
             command=lambda v: self.lbl_vol_val.configure(text=f"{int(round(float(v) * 100))}%"),
         ).pack(fill="x", padx=12, pady=(1, 8))
 
-        # Section 4: Game, Demo & Output Paths (Any Drive Supported)
-        sec4 = self._make_section(right, 4, "4. 游戏与成品输出路径（支持任意磁盘目录）")
+        # Section 5: Game, Demo & Output Paths (Any Drive Supported)
+        sec4 = self._make_section(right, 5, "5. 游戏与成品输出路径（支持任意磁盘目录）")
 
         cs2_row = ctk.CTkFrame(sec4, fg_color="transparent")
         cs2_row.pack(fill="x", padx=12, pady=(4, 3))
@@ -1062,6 +1298,130 @@ class AutoFragmovieApp(ctk.CTk):
             font=("Microsoft YaHei UI", 11),
             command=lambda: self._open_path_setup_dialog(first_run=False),
         ).pack(fill="x", padx=12, pady=(2, 8))
+
+        # Sync initial Style Blueprint card state (keeping any previously saved custom toggles)
+        self._on_select_style_template(self.active_style_id, apply_preset_values=False)
+
+    def _build_current_director_config(self) -> DirectorConfig:
+        dcfg = DirectorConfig.from_style_template(self.active_style_id)
+        dcfg.intro_mode = INTRO_LABEL_TO_MODE.get(self.var_intro_mode.get(), dcfg.intro_mode)
+        dcfg.enable_mvp_showcase = bool(self.var_mvp_showcase.get())
+        dcfg.enable_duel_3p = bool(self.var_duel_3p.get())
+        dcfg.max_duel_3p_per_round = max(1, dcfg.profile.max_duel_3p_per_round) if dcfg.enable_duel_3p else 0
+        dcfg.enable_global_overview = bool(self.var_global_overview.get())
+        dcfg.enable_enemy_pov = bool(self.var_enemy_pov.get())
+        dcfg.enable_inter_bridge = bool(self.var_3d_cam.get())
+        dcfg.enable_outro_pullback = bool(self.var_outro_pullback.get())
+        dcfg.color_grade_id = COLOR_LABEL_TO_ID.get(self.var_color_grade.get(), dcfg.color_grade_id)
+        dcfg.slowmo_factor = round(float(self.var_slowmo.get()), 2)
+        return dcfg
+
+    def _is_modified_from_template(self, dcfg: DirectorConfig) -> bool:
+        prof = STYLE_TEMPLATES[self.active_style_id]
+        return (
+            dcfg.intro_mode != prof.intro_mode
+            or dcfg.enable_mvp_showcase != prof.enable_mvp_showcase
+            or dcfg.enable_duel_3p != prof.enable_duel_3p
+            or dcfg.enable_global_overview != prof.enable_global_overview
+            or dcfg.enable_enemy_pov != prof.enable_enemy_pov
+            or dcfg.enable_inter_bridge != prof.enable_inter_bridge
+            or dcfg.enable_outro_pullback != prof.enable_outro_pullback
+            or dcfg.color_grade_id != prof.color_grade_id
+            or abs(dcfg.slowmo_factor - prof.default_slowmo) > 0.02
+        )
+
+    def _on_select_style_template(self, style_id: str, apply_preset_values: bool = True):
+        if style_id not in STYLE_TEMPLATES:
+            style_id = "classic_tactical"
+        self.active_style_id = style_id
+        prof = STYLE_TEMPLATES[style_id]
+
+        if apply_preset_values:
+            self._applying_template_ui = True
+            try:
+                self.var_intro_mode.set(INTRO_MODE_LABELS.get(prof.intro_mode, INTRO_MODE_LABELS["orbit_120"]))
+                self.var_mvp_showcase.set(prof.enable_mvp_showcase)
+                self.var_duel_3p.set(prof.enable_duel_3p)
+                self.var_global_overview.set(prof.enable_global_overview)
+                self.var_enemy_pov.set(prof.enable_enemy_pov)
+                self.var_3d_cam.set(prof.enable_inter_bridge)
+                self.var_outro_pullback.set(prof.enable_outro_pullback)
+                self.var_color_grade.set(COLOR_GRADE_LABELS.get(prof.color_grade_id, COLOR_GRADE_LABELS["classic_vivid"]))
+                self.var_slowmo.set(prof.default_slowmo)
+                self.lbl_slow_val.configure(text=self._fmt_slow_text(prof.default_slowmo))
+            finally:
+                self._applying_template_ui = False
+
+        self._refresh_style_blueprint_ui()
+        self._refresh_highlight_card_previews()
+
+    def _on_modular_element_tweaked(self):
+        if self._applying_template_ui:
+            return
+        self._refresh_style_blueprint_ui()
+        self._refresh_highlight_card_previews()
+
+    def _refresh_style_blueprint_ui(self):
+        prof = STYLE_TEMPLATES[self.active_style_id]
+        dcfg = self._build_current_director_config()
+        modified = self._is_modified_from_template(dcfg)
+
+        for sid, btn in self._style_buttons.items():
+            s_prof = STYLE_TEMPLATES[sid]
+            if sid == self.active_style_id:
+                btn.configure(
+                    fg_color="#1D2F4D",
+                    border_width=2,
+                    border_color=s_prof.accent_hex,
+                    text_color=s_prof.accent_hex,
+                )
+            else:
+                btn.configure(
+                    fg_color="#141D2E",
+                    border_width=1,
+                    border_color="#263650",
+                    text_color=TEXT_MAIN,
+                )
+
+        self.frm_style_blueprint.configure(border_color=prof.accent_hex)
+        self.lbl_style_title.configure(text=prof.title_cn, text_color=prof.accent_hex)
+        badge_txt = f" ✨ 已自定义微调 " if modified else f" {prof.badge} "
+        self.lbl_style_badge.configure(
+            text=badge_txt,
+            text_color=ACCENT_GOLD if modified else prof.accent_hex,
+        )
+        self.lbl_style_desc.configure(text=prof.tagline)
+        self.lbl_style_recipe.configure(text=f"镜头流水线: {prof.recipe_chain}")
+        if hasattr(self, "lbl_header_style"):
+            suffix = " (自定义)" if modified else ""
+            self.lbl_header_style.configure(
+                text=f"  当前模板: {prof.short_btn_label}{suffix}  ",
+                text_color=prof.accent_hex,
+            )
+
+    def _on_search_recommended_style_bgm(self):
+        prof = STYLE_TEMPLATES[self.active_style_id]
+        self._quick_music_tag(prof.recommended_bgm_query)
+
+    def _refresh_highlight_card_previews(self):
+        if not self._card_cam_labels:
+            return
+        dcfg = self._build_current_director_config()
+        for hl, is_top, lbl in self._card_cam_labels:
+            try:
+                if lbl.winfo_exists():
+                    lbl.configure(text=self._format_highlight_card_line2(hl, dcfg, is_top))
+            except Exception:
+                pass
+
+    @staticmethod
+    def _format_highlight_card_line2(hl: MultiKillHighlight, dcfg: DirectorConfig, is_top: bool) -> str:
+        route = " ➔ ".join([k["callout"] for k in hl.kills if k["callout"]]) or "多点位正面交锋"
+        cam_preview = preview_highlight_camera_tags(hl, dcfg, is_match_mvp=is_top)
+        duel_avail = sum(1 for k in hl.kills if qualifies_for_duel_3p(k))
+        epov_avail = sum(1 for k in hl.kills if qualifies_for_enemy_pov(k))
+        telemetry_tag = f"可调度机位[3P对枪:{duel_avail} | 敌POV:{epov_avail}]"
+        return f"标签: {hl.badge_title}  |  路线: {route}  |  当前运镜: [{cam_preview}]  |  {telemetry_tag}  |  评分: {int(hl.score)}"
 
     def _make_section(self, parent, row: int, title: str):
         box = ctk.CTkFrame(parent, fg_color="#0B101A", corner_radius=8, border_width=1, border_color="#1E2C45")
@@ -1422,20 +1782,22 @@ class AutoFragmovieApp(ctk.CTk):
         top_id = max(filtered, key=lambda x: x.score).highlight_id
         old_states = {k: v.get() for k, v in self.check_vars.items()}
         self.check_vars.clear()
+        self._card_cam_labels.clear()
 
         for row_idx, hl in enumerate(filtered):
+            is_top = hl.highlight_id == top_id
             if default_select == "top_or_all":
-                init_val = (hl.kill_count >= 5) or (hl.highlight_id == top_id)
+                init_val = (hl.kill_count >= 5) or is_top
             else:
                 init_val = old_states.get(hl.highlight_id, False)
 
             bvar = tk.BooleanVar(value=init_val)
             self.check_vars[hl.highlight_id] = bvar
-            self._create_highlight_card(row_idx, hl, bvar)
+            self._create_highlight_card(row_idx, hl, bvar, is_top=is_top)
 
         self._update_selected_counter()
 
-    def _create_highlight_card(self, row_idx: int, hl: MultiKillHighlight, bvar: tk.BooleanVar):
+    def _create_highlight_card(self, row_idx: int, hl: MultiKillHighlight, bvar: tk.BooleanVar, is_top: bool = False):
         tier_color = ACCENT_GOLD if hl.kill_count >= 5 else (ACCENT_PURPLE if hl.kill_count == 4 else ACCENT_CYAN)
         tier_text = "★ 五杀 ACE" if hl.kill_count >= 5 else ("◆ 四杀 4K" if hl.kill_count == 4 else "● 三杀 3K")
 
@@ -1482,24 +1844,27 @@ class AutoFragmovieApp(ctk.CTk):
 
         wpns = "/".join(fmt_weapon(w) for w in hl.weapons)
         r_label = f"第 {hl.round_num:02d} 回合{' (手枪局)' if hl.is_pistol_round else ''}"
-        line1 = f"{r_label}   |   玩家: {hl.player_name} [{hl.team_side}]   |   武器: {wpns}   |   爆头: {hl.hs_rate_str}"
+        mvp_flag = "  🏆全场最佳候选" if is_top else ""
+        line1 = f"{r_label}{mvp_flag}   |   玩家: {hl.player_name} [{hl.team_side}]   |   武器: {wpns}   |   爆头: {hl.hs_rate_str}"
         ctk.CTkLabel(
             card,
             text=line1,
             font=("Microsoft YaHei UI", 13, "bold"),
-            text_color=TEXT_MAIN,
+            text_color=ACCENT_GOLD if is_top else TEXT_MAIN,
             anchor="w",
         ).grid(row=0, column=2, padx=8, pady=(8, 1), sticky="ew")
 
-        route = " ➔ ".join([k["callout"] for k in hl.kills if k["callout"]]) or "多点位正面交锋"
-        line2 = f"标签: {hl.badge_title}   |   路线: {route}   |   运镜: 120°高低弧入眼 + 终章拉升   |   高光分: {int(hl.score)}"
-        ctk.CTkLabel(
+        dcfg = self._build_current_director_config()
+        line2 = self._format_highlight_card_line2(hl, dcfg, is_top)
+        lbl_l2 = ctk.CTkLabel(
             card,
             text=line2,
             font=("Microsoft YaHei UI", 11),
             text_color=TEXT_MUTED,
             anchor="w",
-        ).grid(row=1, column=2, padx=8, pady=(0, 8), sticky="ew")
+        )
+        lbl_l2.grid(row=1, column=2, padx=8, pady=(0, 8), sticky="ew")
+        self._card_cam_labels.append((hl, is_top, lbl_l2))
 
     def _quick_select(self, mode: str):
         if not self.filtered_highlights:
@@ -1549,15 +1914,24 @@ class AutoFragmovieApp(ctk.CTk):
 
     def _collect_and_save_settings(self) -> dict:
         out_dir = Path(self.var_output_dir.get().strip() or str(OUTPUTS_DIR))
+        dcfg = self._build_current_director_config()
         cfg = dict(self.settings)
         cfg.update({
             "cs2_root": self.var_cs2_root.get().strip(),
             "output_dir": str(out_dir),
             "export_mode": EXPORT_MODE_LABELS.get(self.var_export_mode.get(), "both"),
             "resolution_mode": self.res_label_to_code.get(self.var_res_mode.get(), "game_stretched_1080p"),
-            "enable_enemy_pov": bool(self.var_enemy_pov.get()),
-            "enable_3d_cam": bool(self.var_3d_cam.get()),
-            "slowmo_factor": round(float(self.var_slowmo.get()), 2),
+            "style_id": dcfg.style_id,
+            "intro_mode": dcfg.intro_mode,
+            "enable_mvp_showcase": dcfg.enable_mvp_showcase,
+            "enable_duel_3p": dcfg.enable_duel_3p,
+            "enable_global_overview": dcfg.enable_global_overview,
+            "enable_enemy_pov": dcfg.enable_enemy_pov,
+            "enable_3d_cam": dcfg.enable_inter_bridge,
+            "enable_inter_bridge": dcfg.enable_inter_bridge,
+            "enable_outro_pullback": dcfg.enable_outro_pullback,
+            "color_grade_id": dcfg.color_grade_id,
+            "slowmo_factor": dcfg.slowmo_factor,
             "capture_fps": 120 if "120" in self.var_fps_mode.get() else 60,
             "bgm_mode": "custom" if "本地" in self.var_bgm_mode.get() else "builtin",
             "custom_bgm_path": self.var_bgm_path.get().strip(),
@@ -1617,31 +1991,48 @@ class AutoFragmovieApp(ctk.CTk):
 
         def _pipeline_worker():
             try:
-                self._append_log("=" * 68)
-                self._append_log(f"开始自动化成片任务：共选中 {len(selected_hls)} 段 3K+ 高光 | 导出模式: {self.var_export_mode.get()}")
+                dcfg = DirectorConfig.from_settings(cfg)
+                s_prof = dcfg.profile
+                mvp_hl = max(selected_hls, key=lambda h: h.score)
+                self._append_log("=" * 72)
+                self._append_log(
+                    f"开始自动化成片任务：共选中 {len(selected_hls)} 段 3K+ 高光 | "
+                    f"导演风格: 【{s_prof.title_cn}】 | 导出模式: {self.var_export_mode.get()}"
+                )
+                if dcfg.enable_mvp_showcase or dcfg.intro_mode == "mvp_low_angle":
+                    self._append_log(
+                        f"  🏆 已锁定本场最佳主角: {mvp_hl.player_name} (第 {mvp_hl.round_num} 回合 {mvp_hl.kill_count}杀 · "
+                        f"评分 {int(mvp_hl.score)}) -> 启用低机位仰视慢镜 + 后侧立体信息铭牌！"
+                    )
 
                 plans = []
                 for i, hl in enumerate(selected_hls):
+                    is_mvp = hl.highlight_id == mvp_hl.highlight_id
                     plan = build_round_edit_plan(
                         hl=hl,
                         prefix=f"r{hl.round_num:02d}_p{i + 1}",
-                        enable_enemy_pov=cfg["enable_enemy_pov"],
-                        enable_3d_cam=cfg["enable_3d_cam"],
-                        slowmo_factor=cfg["slowmo_factor"],
+                        enable_enemy_pov=dcfg.enable_enemy_pov,
+                        enable_3d_cam=dcfg.has_any_3d_cam,
+                        slowmo_factor=dcfg.slowmo_factor,
+                        director_cfg=dcfg,
+                        nav_graph=self.analysis.nav_graph,
+                        is_match_mvp=is_mvp,
                     )
                     plans.append(plan)
                     t_chain = " ➔ ".join(plan.transition_summary) if plan.transition_summary else "无内部切镜"
+                    c_chain = " + ".join(plan.camera_summary) if plan.camera_summary else "纯主视角"
                     self._append_log(
                         f"  [单段规划] 第 {hl.round_num} 回合 {hl.player_name} ({hl.kill_count}K): "
-                        f"{len(plan.takes)} 机位 | 内部随机衔接: [{t_chain}]"
+                        f"{len(plan.takes)} 机位 [{c_chain}] | 内部衔接: [{t_chain}]"
                     )
 
                 inter_bridges = []
-                if cfg["export_mode"] in ("merge", "both") and len(plans) >= 2 and cfg["enable_3d_cam"]:
+                if cfg["export_mode"] in ("merge", "both") and len(plans) >= 2 and dcfg.enable_inter_bridge:
                     inter_bridges = build_inter_multikill_bridges(
                         nav_graph=self.analysis.nav_graph,
                         plans=plans,
                         enable_3d_cam=True,
+                        director_cfg=dcfg,
                     )
                     for br in inter_bridges:
                         arc = (br.take.flythrough or {}).get("arc_length", 0)

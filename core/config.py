@@ -373,8 +373,16 @@ DEFAULT_SETTINGS = {
     "output_dir": str(OUTPUTS_DIR),
     "export_mode": "both",                      # "split" | "merge" | "both"
     "resolution_mode": "game_stretched_1080p",  # "game_stretched_1080p" | "game_native" | "force_1080p"
+    "style_id": "classic_tactical",             # One of STYLE_TEMPLATES keys
+    "intro_mode": "orbit_120",                  # "orbit_120" | "mvp_low_angle" | "global_drop" | "ots_track" | "instant_pov"
+    "enable_mvp_showcase": False,               # Play-of-the-Match low-angle slow-mo + rear-side plaque
+    "enable_duel_3p": False,                    # Duel process 3rd-person dual-framing camera
+    "enable_global_overview": False,            # Global battlefield Spidercam drop-in / cutaway
     "enable_enemy_pov": True,
     "enable_3d_cam": True,
+    "enable_inter_bridge": True,
+    "enable_outro_pullback": True,
+    "color_grade_id": "classic_vivid",
     "slowmo_factor": 0.48,                      # 0.35 ~ 1.00
     "bgm_mode": "builtin",                      # "builtin" | "custom"
     "custom_bgm_path": "",

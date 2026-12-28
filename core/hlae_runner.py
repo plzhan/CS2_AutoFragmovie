@@ -51,26 +51,35 @@ def generate_director_js(
             "startTick": int(t.start_tick),
             "endTick": int(t.end_tick),
             "clearDeathmsg": bool(t.clear_deathmsg),
+            "showDeathnotices": bool(getattr(t, "show_deathnotices", False)),
             "arenaCam": t.arena_cam,
             "flythrough": t.flythrough,
             "orbitCfg": t.orbit_cfg,
             "outroCfg": t.outro_cfg,
+            "mvpCfg": getattr(t, "mvp_cfg", None),
+            "globalCfg": getattr(t, "global_cfg", None),
+            "duelCfg": getattr(t, "duel_cfg", None),
         })
 
     bridge_map = {br.to_highlight.highlight_id: br for br in (inter_bridges or [])}
     merge_only = (export_mode == "merge") and (len(plans) > 1) and bool(bridge_map)
+    top_mvp_hl_id = max(plans, key=lambda p: p.highlight.score).highlight.highlight_id if plans else ""
+    intro_cam_modes = {"CAM_TRAIL", "CAM_GLOBAL_DROP", "CAM_OTS_TRACK"}
 
     for idx, plan in enumerate(plans):
         has_in_bridge = (idx > 0) and (plan.highlight.highlight_id in bridge_map)
         is_last_plan = idx == (len(plans) - 1)
+        is_top_mvp_plan = plan.highlight.highlight_id == top_mvp_hl_id
         if has_in_bridge:
             br = bridge_map[plan.highlight.highlight_id]
             _append_take(plan.highlight.player_steamid, br.take)
         owner_sid = plan.highlight.player_steamid
         for t in plan.takes:
-            # In merge-only mode, skip redundant standalone cam_intro on rounds 2..N (replaced by single-take CAM_BRIDGE_ORBIT)
-            # and skip intermediate cam_outro on rounds 1..N-1 (outro pullback only runs after the very last kill!)
-            if merge_only and has_in_bridge and t.mode == "CAM_TRAIL":
+            # In merge-only mode, skip redundant standalone cam_intro on rounds 2..N (replaced by single-take CAM_BRIDGE_ORBIT),
+            # keep only the #1 Match MVP's CAM_MVP_SHOWCASE (hoisted to collection opening), and skip intermediate cam_outro!
+            if merge_only and has_in_bridge and t.mode in intro_cam_modes:
+                continue
+            if merge_only and (not is_top_mvp_plan) and t.mode == "CAM_MVP_SHOWCASE":
                 continue
             if merge_only and (not is_last_plan) and t.mode == "CAM_OUTRO_PULLBACK":
                 continue
@@ -302,16 +311,25 @@ def generate_director_js(
         }}
     }}
 
-    function updateOwnerTrail(take) {{
-        const target = findPlayerController(take.ownerSteamId, take.playerName);
+    function sampleEntityEyePose(steamId, fallbackName) {{
+        const target = findPlayerController(steamId, fallbackName);
         if (!target) return null;
         const pawnHandle = target.controller.getPlayerPawnHandle();
         if (!mirv.isHandleValid(pawnHandle)) return null;
         const pawn = mirv.getEntityFromIndex(mirv.getHandleEntryIndex(pawnHandle));
         if (!pawn) return null;
-        const org = pawn.getRenderEyeOrigin();
-        const ang = pawn.getRenderEyeAngles();
-        const sample = {{ x: org[0], y: org[1], z: org[2], pitch: ang[0], yaw: ang[1] }};
+        try {{
+            const org = pawn.getRenderEyeOrigin();
+            const ang = pawn.getRenderEyeAngles();
+            return {{ x: org[0], y: org[1], z: org[2], pitch: ang[0], yaw: ang[1] }};
+        }} catch (_) {{
+            return null;
+        }}
+    }}
+
+    function updateOwnerTrail(take) {{
+        const sample = sampleEntityEyePose(take.ownerSteamId, take.playerName);
+        if (!sample) return null;
         trail.push(sample);
         if (trail.length > 180) trail.shift();
         return sample;
@@ -406,6 +424,327 @@ def generate_director_js(
     mirv.events.cViewRenderSetupView.on(VIEW_ID, (e) => {{
         if (activeCamMode === "NONE" || !activeTake) return;
         if (phase !== "PREROLL" && phase !== "RECORDING") return;
+
+        if (activeCamMode === "CAM_MVP_SHOWCASE") {{
+            // Play-of-the-Match Low-Angle Upward Hero Showcase ('仰视慢镜特写 + 后侧立体信息空间'):
+            // Knee-to-hip elevation (`eye_z - 31u`), front-three-quarter heroic dolly-arc, -14.2 deg yaw shift
+            // placing protagonist at ~34% left foreground while opening right-rear 60% background for 3D MVP plaque!
+            const cur = updateOwnerTrail(activeTake);
+            if (!cur) return;
+            const mc = activeTake.mvpCfg || {{}};
+            const stTick = (mc.mvp_start_tick !== undefined) ? mc.mvp_start_tick : activeTake.startTick;
+            const etTick = (mc.mvp_end_tick !== undefined) ? mc.mvp_end_tick : activeTake.endTick;
+            const side = (mc.mvp_side === -1) ? -1.0 : 1.0;
+            const r0 = mc.start_radius || 78.0;
+            const r1 = mc.end_radius || 64.0;
+            const a0 = mc.start_angle_deg || 35.0;
+            const a1 = mc.end_angle_deg || 50.0;
+            const zOff = (mc.z_offset_from_eye !== undefined) ? mc.z_offset_from_eye : -31.0;
+            const lookZOff = (mc.look_z_offset_from_eye !== undefined) ? mc.look_z_offset_from_eye : -7.0;
+            const frameShift = (mc.framing_yaw_shift_deg !== undefined) ? mc.framing_yaw_shift_deg : -14.2;
+
+            if (camState === null) {{
+                camState = {{
+                    px: cur.x, py: cur.y, pz: cur.z,
+                    pyaw: cur.yaw, ppitch: cur.pitch,
+                    uCont: undefined,
+                    cx: cur.x, cy: cur.y, cz: cur.z + zOff,
+                    cpitch: -16.0, cyaw: cur.yaw,
+                    initedCam: false
+                }};
+            }} else {{
+                camState.px += (cur.x - camState.px) * 0.22;
+                camState.py += (cur.y - camState.py) * 0.22;
+                camState.pz += (cur.z - camState.pz) * 0.22;
+                camState.pyaw = lerpAngle(camState.pyaw, cur.yaw, 0.16);
+            }}
+
+            const u = advanceSmoothProgress(camState, stTick, etTick);
+            const s = smoothstep5(u);
+            const rad = r0 + (r1 - r0) * s;
+            const angDeg = a0 + (a1 - a0) * s;
+            const phi = ((camState.pyaw + side * angDeg) * Math.PI) / 180.0;
+
+            const desX = camState.px + rad * Math.cos(phi);
+            const desY = camState.py + rad * Math.sin(phi);
+            const desZ = camState.pz + zOff + 4.0 * s;
+
+            const lookHero = calcLookAngles(desX, desY, desZ, camState.px, camState.py, camState.pz + lookZOff);
+            const desPitch = Math.min(-10.5, lookHero.pitch - 2.5);
+            const desYaw = lookHero.yaw + frameShift;
+            const desFov = 73.0 - 3.5 * s;
+
+            if (!camState.initedCam) {{
+                camState.cx = desX; camState.cy = desY; camState.cz = desZ;
+                camState.cpitch = desPitch; camState.cyaw = desYaw;
+                camState.initedCam = true;
+            }} else {{
+                const alpha = 0.20;
+                camState.cx += (desX - camState.cx) * alpha;
+                camState.cy += (desY - camState.cy) * alpha;
+                camState.cz += (desZ - camState.cz) * alpha;
+                camState.cpitch += (desPitch - camState.cpitch) * alpha;
+                camState.cyaw = lerpAngle(camState.cyaw, desYaw, alpha);
+            }}
+
+            return {{
+                x: camState.cx, y: camState.cy, z: camState.cz,
+                rX: camState.cpitch, rY: camState.cyaw, rZ: -1.4 * side, fov: desFov
+            }};
+        }}
+
+        if (activeCamMode === "CAM_DUEL_3P") {{
+            // Third-Person Dual-Framing Gunfight Camera: tracks BOTH live Protagonist & Opponent in real time!
+            const hero = sampleEntityEyePose(activeTake.ownerSteamId, "");
+            if (!hero) return;
+            const enemy = sampleEntityEyePose(activeTake.steamId, activeTake.playerName);
+            const dc = activeTake.duelCfg || {{}};
+            const shoulderSign = (dc.shoulder_sign === -1) ? -1.0 : 1.0;
+            const dBack = dc.d_back || 76.0;
+            const dSide = dc.d_side || 38.0;
+            const liftZ = (dc.lift_z !== undefined) ? dc.lift_z : 22.0;
+            const baseFov = dc.fov || 80.0;
+            const tickNow = mirv.getDemoTick();
+            const killT = activeTake.killTick || tickNow;
+
+            if (camState === null) {{
+                const yawR = (hero.yaw * Math.PI) / 180.0;
+                camState = {{
+                    hx: hero.x, hy: hero.y, hz: hero.z, hyaw: hero.yaw,
+                    ex: enemy ? enemy.x : (hero.x + 420.0 * Math.cos(yawR)),
+                    ey: enemy ? enemy.y : (hero.y + 420.0 * Math.sin(yawR)),
+                    ez: enemy ? enemy.z : hero.z,
+                    cx: hero.x, cy: hero.y, cz: hero.z + liftZ,
+                    cpitch: 0.0, cyaw: hero.yaw,
+                    initedCam: false
+                }};
+            }} else {{
+                camState.hx += (hero.x - camState.hx) * 0.34;
+                camState.hy += (hero.y - camState.hy) * 0.34;
+                camState.hz += (hero.z - camState.hz) * 0.34;
+                camState.hyaw = lerpAngle(camState.hyaw, hero.yaw, 0.30);
+                if (enemy && tickNow <= killT + 2) {{
+                    camState.ex += (enemy.x - camState.ex) * 0.36;
+                    camState.ey += (enemy.y - camState.ey) * 0.36;
+                    camState.ez += (enemy.z - camState.ez) * 0.36;
+                }}
+            }}
+
+            let dx = camState.ex - camState.hx;
+            let dy = camState.ey - camState.hy;
+            let distXY = Math.sqrt(dx * dx + dy * dy);
+            let ux = 1.0, uy = 0.0;
+            if (distXY > 25.0) {{
+                ux = dx / distXY;
+                uy = dy / distXY;
+            }} else {{
+                const hr = (camState.hyaw * Math.PI) / 180.0;
+                ux = Math.cos(hr);
+                uy = Math.sin(hr);
+            }}
+            const rx = uy;
+            const ry = -ux;
+
+            const postKillSec = Math.max(0.0, (tickNow - killT) / 64.0);
+            const pushIn = Math.min(1.0, postKillSec / 0.85);
+            const curBack = dBack * (1.0 - 0.12 * pushIn);
+            const desX = camState.hx - ux * curBack + shoulderSign * rx * dSide;
+            const desY = camState.hy - uy * curBack + shoulderSign * ry * dSide;
+            const desZ = camState.hz + liftZ;
+
+            // Track ragdoll drop subtly after killTick while keeping both hero & opponent framed
+            const enemyDropZ = Math.min(30.0, postKillSec * 42.0);
+            const lookX = 0.25 * camState.hx + 0.75 * camState.ex;
+            const lookY = 0.25 * camState.hy + 0.75 * camState.ey;
+            const lookZ = 0.28 * (camState.hz - 12.0) + 0.72 * (camState.ez - 14.0 - enemyDropZ);
+            const look = calcLookAngles(desX, desY, desZ, lookX, lookY, lookZ);
+
+            if (!camState.initedCam) {{
+                camState.cx = desX; camState.cy = desY; camState.cz = desZ;
+                camState.cpitch = look.pitch; camState.cyaw = look.yaw;
+                camState.initedCam = true;
+            }} else {{
+                const alpha = 0.26;
+                camState.cx += (desX - camState.cx) * alpha;
+                camState.cy += (desY - camState.cy) * alpha;
+                camState.cz += (desZ - camState.cz) * alpha;
+                camState.cpitch += (look.pitch - camState.cpitch) * alpha;
+                camState.cyaw = lerpAngle(camState.cyaw, look.yaw, alpha);
+            }}
+
+            return {{
+                x: camState.cx, y: camState.cy, z: camState.cz,
+                rX: camState.cpitch, rY: camState.cyaw, rZ: -1.1 * shoulderSign, fov: baseFov - 2.5 * pushIn
+            }};
+        }}
+
+        if (activeCamMode === "CAM_GLOBAL_DROP" || activeCamMode === "CAM_GLOBAL_OVERVIEW") {{
+            // Ceiling-Safe Spidercam Battlefield Overview & Quintic Drop-In to 1st-Person POV!
+            const cur = updateOwnerTrail(activeTake);
+            const gc = activeTake.globalCfg || {{}};
+            const p0 = gc.start_pos || (cur ? [cur.x - 160.0, cur.y - 160.0, cur.z + 150.0] : [0, 0, 200]);
+            const p1 = gc.pan_pos || p0;
+            const fLook = gc.focus_look || (cur ? [cur.x, cur.y, cur.z - 14.0] : [0, 0, 0]);
+            const baseFov = gc.fov || 88.0;
+
+            if (activeCamMode === "CAM_GLOBAL_OVERVIEW") {{
+                const stTick = (gc.overview_start_tick !== undefined) ? gc.overview_start_tick : activeTake.startTick;
+                const etTick = (gc.overview_end_tick !== undefined) ? gc.overview_end_tick : activeTake.endTick;
+                if (camState === null) {{
+                    camState = {{ uCont: undefined, cx: p0[0], cy: p0[1], cz: p0[2], cpitch: 25.0, cyaw: 0.0, initedCam: false }};
+                }}
+                const u = advanceSmoothProgress(camState, stTick, etTick);
+                const s = smoothstep5(u);
+                const desX = p0[0] + (p1[0] - p0[0]) * s;
+                const desY = p0[1] + (p1[1] - p0[1]) * s;
+                const desZ = p0[2] + (p1[2] - p0[2]) * s;
+                const lx = cur ? (0.68 * fLook[0] + 0.32 * cur.x) : fLook[0];
+                const ly = cur ? (0.68 * fLook[1] + 0.32 * cur.y) : fLook[1];
+                const lz = cur ? (0.68 * fLook[2] + 0.32 * (cur.z - 12.0)) : fLook[2];
+                const look = calcLookAngles(desX, desY, desZ, lx, ly, lz);
+                if (!camState.initedCam) {{
+                    camState.cx = desX; camState.cy = desY; camState.cz = desZ;
+                    camState.cpitch = look.pitch; camState.cyaw = look.yaw;
+                    camState.initedCam = true;
+                }} else {{
+                    camState.cx += (desX - camState.cx) * 0.22;
+                    camState.cy += (desY - camState.cy) * 0.22;
+                    camState.cz += (desZ - camState.cz) * 0.22;
+                    camState.cpitch += (look.pitch - camState.cpitch) * 0.22;
+                    camState.cyaw = lerpAngle(camState.cyaw, look.yaw, 0.22);
+                }}
+                return {{
+                    x: camState.cx, y: camState.cy, z: camState.cz,
+                    rX: camState.cpitch, rY: camState.cyaw, rZ: 1.2 * Math.sin(Math.PI * s), fov: baseFov - 3.0 * s
+                }};
+            }} else {{
+                if (!cur) return;
+                const stTick = (gc.drop_start_tick !== undefined) ? gc.drop_start_tick : activeTake.startTick;
+                const etTick = (gc.drop_end_tick !== undefined) ? gc.drop_end_tick : activeTake.endTick;
+                if (camState === null) {{
+                    camState = {{
+                        px: cur.x, py: cur.y, pz: cur.z, pyaw: cur.yaw, ppitch: cur.pitch,
+                        uCont: undefined, cx: p0[0], cy: p0[1], cz: p0[2], cpitch: 25.0, cyaw: cur.yaw, initedCam: false
+                    }};
+                }} else {{
+                    const pTight = (camState.uCont !== undefined && camState.uCont > 0.68) ? 0.68 : 0.28;
+                    camState.px += (cur.x - camState.px) * pTight;
+                    camState.py += (cur.y - camState.py) * pTight;
+                    camState.pz += (cur.z - camState.pz) * pTight;
+                    camState.pyaw = lerpAngle(camState.pyaw, cur.yaw, pTight);
+                    camState.ppitch += (cur.pitch - camState.ppitch) * pTight;
+                }}
+                const u = advanceSmoothProgress(camState, stTick, etTick);
+                const uPan = Math.min(1.0, u / 0.45);
+                const sPan = smoothstep5(uPan);
+                const overX = p0[0] + (p1[0] - p0[0]) * sPan;
+                const overY = p0[1] + (p1[1] - p0[1]) * sPan;
+                const overZ = p0[2] + (p1[2] - p0[2]) * sPan;
+
+                const uDive = Math.max(0.0, Math.min(1.0, (u - 0.30) / 0.70));
+                const sDive = smoothstep5(uDive);
+                const yawR = (camState.pyaw * Math.PI) / 180.0;
+                const endX = camState.px - 15.0 * Math.cos(yawR);
+                const endY = camState.py - 15.0 * Math.sin(yawR);
+                const endZ = camState.pz + 2.0 * (1.0 - sDive);
+
+                const desX = overX * (1.0 - sDive) + endX * sDive;
+                const desY = overY * (1.0 - sDive) + endY * sDive;
+                // Parabolic swoop: holds lofty Spidercam height during survey, then dives fast & flares into eye level!
+                const zCurve = Math.pow(sDive, 1.35);
+                const desZ = overZ * (1.0 - zCurve) + endZ * zCurve;
+
+                const overLook = calcLookAngles(desX, desY, desZ, 0.55 * fLook[0] + 0.45 * camState.px, 0.55 * fLook[1] + 0.45 * camState.py, 0.55 * fLook[2] + 0.45 * (camState.pz - 10.0));
+                const lockW = Math.pow(sDive, 1.85);
+                const desPitch = overLook.pitch * (1.0 - lockW) + camState.ppitch * lockW;
+                const desYaw = lerpAngle(overLook.yaw, camState.pyaw, lockW);
+                const desFov = baseFov * (1.0 - sDive) + 90.0 * sDive;
+
+                if (!camState.initedCam) {{
+                    camState.cx = desX; camState.cy = desY; camState.cz = desZ;
+                    camState.cpitch = desPitch; camState.cyaw = desYaw;
+                    camState.initedCam = true;
+                }} else {{
+                    const alpha = 0.26 + 0.70 * Math.pow(u, 2.3);
+                    camState.cx += (desX - camState.cx) * alpha;
+                    camState.cy += (desY - camState.cy) * alpha;
+                    camState.cz += (desZ - camState.cz) * alpha;
+                    camState.cpitch += (desPitch - camState.cpitch) * alpha;
+                    camState.cyaw = lerpAngle(camState.cyaw, desYaw, alpha);
+                }}
+                return {{
+                    x: camState.cx, y: camState.cy, z: camState.cz,
+                    rX: camState.cpitch, rY: camState.cyaw, rZ: 2.0 * Math.sin(Math.PI * sDive) * (1.0 - sDive), fov: desFov
+                }};
+            }}
+        }}
+
+        if (activeCamMode === "CAM_OTS_TRACK") {{
+            // Over-The-Shoulder Tactical Stealth Follow -> Zero-Lag 1st-Person Entry!
+            const cur = updateOwnerTrail(activeTake);
+            if (!cur) return;
+            const oc = activeTake.orbitCfg || {{}};
+            const stTick = (oc.ots_start_tick !== undefined) ? oc.ots_start_tick : activeTake.startTick;
+            const etTick = (oc.ots_end_tick !== undefined) ? oc.ots_end_tick : activeTake.endTick;
+            const shDir = (oc.shoulder_dir === -1) ? -1.0 : 1.0;
+
+            if (camState === null) {{
+                camState = {{
+                    px: cur.x, py: cur.y, pz: cur.z, pyaw: cur.yaw, ppitch: cur.pitch,
+                    uCont: undefined, cx: cur.x, cy: cur.y, cz: cur.z, cpitch: cur.pitch, cyaw: cur.yaw, initedCam: false
+                }};
+            }} else {{
+                const pTight = (camState.uCont !== undefined && camState.uCont > 0.70) ? 0.66 : 0.30;
+                camState.px += (cur.x - camState.px) * pTight;
+                camState.py += (cur.y - camState.py) * pTight;
+                camState.pz += (cur.z - camState.pz) * pTight;
+                camState.pyaw = lerpAngle(camState.pyaw, cur.yaw, pTight);
+                camState.ppitch += (cur.pitch - camState.ppitch) * pTight;
+            }}
+
+            const u = advanceSmoothProgress(camState, stTick, etTick);
+            const sPush = smoothstep5(Math.max(0.0, Math.min(1.0, (u - 0.32) / 0.68)));
+            const dBack = 54.0 * (1.0 - sPush) + 14.0 * sPush;
+            const dSide = shDir * 24.0 * (1.0 - sPush);
+            const dZ = 7.0 * (1.0 - sPush);
+
+            const yawR = (camState.pyaw * Math.PI) / 180.0;
+            const fx = Math.cos(yawR), fy = Math.sin(yawR);
+            const rx = fy, ry = -fx;
+
+            const desX = camState.px - fx * dBack + rx * dSide;
+            const desY = camState.py - fy * dBack + ry * dSide;
+            const desZ = camState.pz + dZ + 1.2 * Math.sin(u * Math.PI * 3.0) * (1.0 - sPush);
+
+            const pitchR = (-camState.ppitch * Math.PI) / 180.0;
+            const lookDist = 260.0;
+            const lx = camState.px + fx * Math.cos(pitchR) * lookDist;
+            const ly = camState.py + fy * Math.cos(pitchR) * lookDist;
+            const lz = camState.pz + Math.sin(pitchR) * lookDist;
+            const look = calcLookAngles(desX, desY, desZ, lx, ly, lz);
+
+            const lockW = Math.pow(sPush, 1.5);
+            const desPitch = look.pitch * (1.0 - lockW) + camState.ppitch * lockW;
+            const desYaw = lerpAngle(look.yaw, camState.pyaw, lockW);
+            const desFov = 78.0 + 12.0 * sPush;
+
+            if (!camState.initedCam) {{
+                camState.cx = desX; camState.cy = desY; camState.cz = desZ;
+                camState.cpitch = desPitch; camState.cyaw = desYaw;
+                camState.initedCam = true;
+            }} else {{
+                const alpha = 0.28 + 0.68 * Math.pow(u, 2.2);
+                camState.cx += (desX - camState.cx) * alpha;
+                camState.cy += (desY - camState.cy) * alpha;
+                camState.cz += (desZ - camState.cz) * alpha;
+                camState.cpitch += (desPitch - camState.cpitch) * alpha;
+                camState.cyaw = lerpAngle(camState.cyaw, desYaw, alpha);
+            }}
+            return {{
+                x: camState.cx, y: camState.cy, z: camState.cz,
+                rX: camState.cpitch, rY: camState.cyaw, rZ: 0.9 * shDir * Math.sin(u * Math.PI * 2.0) * (1.0 - sPush), fov: desFov
+            }};
+        }}
 
         if (activeCamMode === "CAM_TRAIL") {{
             const cur = updateOwnerTrail(activeTake);
@@ -812,7 +1151,11 @@ def generate_director_js(
                 mirv.exec("cl_drawhud 1; cl_draw_only_deathnotices 1");
             }} else {{
                 activeCamMode = take.mode;
-                mirv.exec("cl_drawhud 0");
+                if (take.showDeathnotices) {{
+                    mirv.exec("cl_drawhud 1; cl_draw_only_deathnotices 1");
+                }} else {{
+                    mirv.exec("cl_drawhud 0");
+                }}
             }}
 
             if (take.clearDeathmsg) {{
