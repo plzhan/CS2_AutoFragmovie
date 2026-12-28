@@ -34,7 +34,12 @@ End If
 
 If pyExe = "" Then
     userProf = shell.ExpandEnvironmentStrings("%USERPROFILE%")
-    condaRoots = Array(appDrive & "\conda3\envs", appDrive & "\miniconda3\envs", userProf & "\miniconda3\envs", userProf & "\anaconda3\envs")
+    condaRoots = Array( _
+        appDrive & "\conda3\envs", _
+        appDrive & "\miniconda3\envs", _
+        userProf & "\miniconda3\envs", _
+        userProf & "\anaconda3\envs" _
+    )
     For Each cr In condaRoots
         If fso.FolderExists(cr) Then
             For Each subFld In fso.GetFolder(cr).SubFolders
@@ -53,7 +58,7 @@ If pyExe = "" Then pyExe = "pythonw.exe"
 On Error Resume Next
 shell.Run pyExe & " """ & appDir & "\app.py""", 0, False
 If Err.Number <> 0 Then
-    MsgBox "未能找到 Python 运行环境 (pythonw.exe)！" & vbCrLf & _
-           "请先安装 Python 3.10+ 并执行: pip install -r requirements.txt", _
-           vbExclamation, "CS2 高光自动剪辑器启动提示"
+    MsgBox "Python (pythonw.exe) not found!" & vbCrLf & _
+           "Please install Python 3.10+ and run: pip install -r requirements.txt", _
+           vbExclamation, "CS2 AutoFragmovie Launcher"
 End If

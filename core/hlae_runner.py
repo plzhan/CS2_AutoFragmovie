@@ -34,8 +34,9 @@ def generate_director_js(
     plans: list[RoundEditPlan],
     inter_bridges: list[InterHighlightBridgePlan] | None = None,
     capture_fps: int = 60,
+    export_mode: str = "both",
 ) -> str:
-    """Serialize all HlaeTakeSpecs (per-round + inter-multikill '移步换境' bridges) into an autonomous HLAE JS state machine."""
+    """Serialize all HlaeTakeSpecs (per-round + single-take inter-multikill '移步换境+120°弧线入眼' bridges) into HLAE JS."""
     js_takes = []
 
     def _append_take(owner_sid: str, t):
@@ -53,18 +54,26 @@ def generate_director_js(
             "arenaCam": t.arena_cam,
             "flythrough": t.flythrough,
             "orbitCfg": t.orbit_cfg,
+            "outroCfg": t.outro_cfg,
         })
 
-    bridge_map = {}
-    for br in (inter_bridges or []):
-        bridge_map[br.to_highlight.highlight_id] = br
+    bridge_map = {br.to_highlight.highlight_id: br for br in (inter_bridges or [])}
+    merge_only = (export_mode == "merge") and (len(plans) > 1) and bool(bridge_map)
 
     for idx, plan in enumerate(plans):
-        if idx > 0 and plan.highlight.highlight_id in bridge_map:
+        has_in_bridge = (idx > 0) and (plan.highlight.highlight_id in bridge_map)
+        is_last_plan = idx == (len(plans) - 1)
+        if has_in_bridge:
             br = bridge_map[plan.highlight.highlight_id]
             _append_take(plan.highlight.player_steamid, br.take)
         owner_sid = plan.highlight.player_steamid
         for t in plan.takes:
+            # In merge-only mode, skip redundant standalone cam_intro on rounds 2..N (replaced by single-take CAM_BRIDGE_ORBIT)
+            # and skip intermediate cam_outro on rounds 1..N-1 (outro pullback only runs after the very last kill!)
+            if merge_only and has_in_bridge and t.mode == "CAM_TRAIL":
+                continue
+            if merge_only and (not is_last_plan) and t.mode == "CAM_OUTRO_PULLBACK":
+                continue
             _append_take(owner_sid, t)
 
     takes_json = json.dumps(js_takes, ensure_ascii=False, indent=2)
@@ -317,6 +326,83 @@ def generate_director_js(
         mirv.exec(`mirv_deathmsg filter add attackerMatch=!x${{ownerSid}} block=1`);
     }}
 
+    function smoothstep5(t) {{
+        const c = Math.max(0.0, Math.min(1.0, t));
+        return c * c * c * (c * (c * 6.0 - 15.0) + 10.0);
+    }}
+
+    function eval120VerticalArcOrbit(px, py, pz, pyaw, ppitch, oc, u) {{
+        const orbDir = (oc.orbit_dir === -1) ? -1.0 : 1.0;
+        const radii = (oc.radii && oc.radii.length >= 2) ? oc.radii : [118.0, 118.0, 118.0, 118.0, 118.0];
+        const arcMode = oc.arc_mode || "high_to_low";
+
+        // Continuous overlapping 3D spiral-arc (no stiff stop-and-push corner!):
+        // Azimuth sweeps 120 deg from +/-60 deg front-quarter -> +/-180 deg directly behind subject;
+        // Vertical Z traces either a High-to-Low downward diving arc (+54u -> 0u) or Low-to-High rising arc (-28u -> 0u)!
+        const wOrb = Math.max(0.0, Math.min(1.0, u / 0.90));
+        const sOrb = smoothstep5(wOrb);
+
+        const wPush = Math.max(0.0, Math.min(1.0, (u - 0.38) / 0.62));
+        const sPush = smoothstep5(wPush);
+
+        const rScaled = sOrb * (radii.length - 1);
+        const rIdx = Math.min(radii.length - 2, Math.floor(rScaled));
+        const rFrac = rScaled - rIdx;
+        const baseR = radii[rIdx] * (1.0 - rFrac) + radii[rIdx + 1] * rFrac;
+        const activeR = baseR * (1.0 - sPush) + 15.0 * sPush;
+
+        const yawRad = (pyaw * Math.PI) / 180.0;
+        const startOff = Math.PI / 3.0;         // 60 deg front-side hero angle
+        const sweepSpan = (2.0 * Math.PI) / 3.0; // 120 deg sweep -> 180 deg behind
+        const phi = yawRad + orbDir * (startOff + sweepSpan * sOrb);
+
+        let zArc = 0.0;
+        if (arcMode === "low_to_high") {{
+            // Start lower (-28u waist/rifle level) -> sweep upward arc into eye level!
+            zArc = -28.0 * Math.pow(1.0 - u, 1.55) + 2.0 * Math.sin(Math.PI * sPush) * (1.0 - sPush);
+        }} else {{
+            // Start higher (+54u elevated crane) -> sweep downward concave arc over crown into eye level!
+            zArc = 54.0 * Math.pow(1.0 - u, 1.65) + 2.5 * (1.0 - sPush);
+        }}
+
+        const cx = px + activeR * Math.cos(phi);
+        const cy = py + activeR * Math.sin(phi);
+        const cz = pz + zArc;
+
+        // Gaze smoothly swings from protagonist's chest/head out along protagonist's exact crosshair sightline!
+        const fwdBlend = Math.pow(sOrb, 2.4) * (0.28 + 0.72 * sPush);
+        const fwdDist = 320.0 * fwdBlend;
+        const pitchRad = (-ppitch * Math.PI) / 180.0;
+        const lookX = px + Math.cos(yawRad) * Math.cos(pitchRad) * fwdDist;
+        const lookY = py + Math.sin(yawRad) * Math.cos(pitchRad) * fwdDist;
+        const lookZ = (pz - 10.0 * (1.0 - fwdBlend)) + Math.sin(pitchRad) * fwdDist;
+
+        const look = calcLookAngles(cx, cy, cz, lookX, lookY, lookZ);
+        const lockW = Math.pow(sPush, 1.6);
+        const rX = look.pitch * (1.0 - lockW) + ppitch * lockW;
+        const rY = lerpAngle(look.yaw, pyaw, lockW);
+        const rZ = -orbDir * 2.6 * Math.sin(Math.PI * sOrb) * (1.0 - sPush);
+        const fov = 82.0 + 8.0 * sPush;
+
+        return {{ x: cx, y: cy, z: cz, rX: rX, rY: rY, rZ: rZ, fov: fov }};
+    }}
+
+    function advanceSmoothProgress(state, stTick, etTick) {{
+        const span = Math.max(16, etTick - stTick);
+        const rawU = Math.max(0.0, Math.min(1.0, (mirv.getDemoTick() - stTick) / span));
+        const duFrame = 64.0 / (Math.max(30, CAPTURE_FPS) * span);
+        if (state.uCont === undefined) {{
+            state.uCont = rawU;
+        }} else {{
+            const nextCont = state.uCont + duFrame;
+            // Keep monotonic sub-tick fluidity while clamping tightly to rawU and locking to 1.0 at etTick!
+            state.uCont = Math.max(state.uCont, Math.min(1.0, nextCont * 0.86 + rawU * 0.14));
+            if (rawU >= 0.985) state.uCont = Math.max(state.uCont, rawU);
+        }}
+        const endLock = Math.pow(rawU, 5.0);
+        return Math.max(0.0, Math.min(1.0, state.uCont * (1.0 - endLock) + rawU * endLock));
+    }}
+
     mirv.events.cViewRenderSetupView.on(VIEW_ID, (e) => {{
         if (activeCamMode === "NONE" || !activeTake) return;
         if (phase !== "PREROLL" && phase !== "RECORDING") return;
@@ -326,87 +412,233 @@ def generate_director_js(
             if (!cur) return;
 
             const oc = activeTake.orbitCfg || {{}};
-            const orbDir = (oc.orbit_dir === -1) ? -1.0 : 1.0;
-            const radii = (oc.radii && oc.radii.length >= 2) ? oc.radii : [118.0, 118.0, 118.0, 118.0, 118.0];
             const stTick = (oc.orbit_start_tick !== undefined) ? oc.orbit_start_tick : activeTake.startTick;
             const etTick = (oc.orbit_end_tick !== undefined) ? oc.orbit_end_tick : activeTake.endTick;
-            const span = Math.max(16, etTick - stTick);
-            const rawU = Math.max(0.0, Math.min(1.0, (mirv.getDemoTick() - stTick) / span));
 
             if (camState === null) {{
                 camState = {{
                     px: cur.x, py: cur.y, pz: cur.z,
                     pyaw: cur.yaw, ppitch: cur.pitch,
-                    u: rawU,
+                    uCont: undefined,
                     cx: cur.x, cy: cur.y, cz: cur.z,
-                    cpitch: 0.0, cyaw: cur.yaw,
+                    cpitch: cur.pitch, cyaw: cur.yaw,
                     initedCam: false
                 }};
             }} else {{
-                camState.px += (cur.x - camState.px) * 0.28;
-                camState.py += (cur.y - camState.py) * 0.28;
-                camState.pz += (cur.z - camState.pz) * 0.28;
-                camState.pyaw = lerpAngle(camState.pyaw, cur.yaw, 0.22);
-                camState.ppitch += (cur.pitch - camState.ppitch) * 0.25;
-                camState.u += (rawU - camState.u) * 0.26;
+                const endTight = (camState.uCont !== undefined && camState.uCont > 0.72) ? 0.65 : 0.28;
+                camState.px += (cur.x - camState.px) * endTight;
+                camState.py += (cur.y - camState.py) * endTight;
+                camState.pz += (cur.z - camState.pz) * endTight;
+                camState.pyaw = lerpAngle(camState.pyaw, cur.yaw, endTight);
+                camState.ppitch += (cur.pitch - camState.ppitch) * endTight;
             }}
 
-            const u = camState.u;
-            // Phase 1 (u: 0 -> 0.78): 1-body-back (~118u) 180-deg orbit from front of subject -> open side -> directly behind!
-            // Phase 2 (u: 0.78 -> 1.00): Seamless push-in from 1-body-back into back of head (R->18u) aligning to 1st-person POV!
-            const wOrb = Math.max(0.0, Math.min(1.0, u / 0.78));
-            const sOrb = wOrb * wOrb * (3.0 - 2.0 * wOrb);
-
-            const wPush = Math.max(0.0, Math.min(1.0, (u - 0.78) / 0.22));
-            const sPush = wPush * wPush * (3.0 - 2.0 * wPush);
-
-            const rScaled = sOrb * (radii.length - 1);
-            const rIdx = Math.min(radii.length - 2, Math.floor(rScaled));
-            const rFrac = rScaled - rIdx;
-            const baseR = radii[rIdx] * (1.0 - rFrac) + radii[rIdx + 1] * rFrac;
-            const activeR = baseR * (1.0 - sPush) + 18.0 * sPush;
-
-            const yawRad = (camState.pyaw * Math.PI) / 180.0;
-            const phi = yawRad + orbDir * Math.PI * sOrb;
-
-            const desiredX = camState.px + activeR * Math.cos(phi);
-            const desiredY = camState.py + activeR * Math.sin(phi);
-            const zLift = 22.0 * (1.0 - sPush);
-            const desiredZ = camState.pz + zLift;
-
-            const fwdBlend = Math.pow(sOrb, 3.0) * (0.35 + 0.65 * sPush);
-            const fwdDist = 260.0 * fwdBlend;
-            const pitchRad = (-camState.ppitch * Math.PI) / 180.0;
-            const lookX = camState.px + Math.cos(yawRad) * Math.cos(pitchRad) * fwdDist;
-            const lookY = camState.py + Math.sin(yawRad) * Math.cos(pitchRad) * fwdDist;
-            const lookZ = (camState.pz - 12.0 * (1.0 - fwdBlend)) + Math.sin(pitchRad) * fwdDist;
-
-            const look = calcLookAngles(desiredX, desiredY, desiredZ, lookX, lookY, lookZ);
-            const targetPitch = look.pitch * (1.0 - sPush * 0.85) + camState.ppitch * (sPush * 0.85);
-            const targetYaw = lerpAngle(look.yaw, camState.pyaw, sPush * 0.85);
+            const u = advanceSmoothProgress(camState, stTick, etTick);
+            const pose = eval120VerticalArcOrbit(
+                camState.px, camState.py, camState.pz, camState.pyaw, camState.ppitch, oc, u
+            );
 
             if (!camState.initedCam) {{
-                camState.cx = desiredX;
-                camState.cy = desiredY;
-                camState.cz = desiredZ;
-                camState.cpitch = targetPitch;
-                camState.cyaw = targetYaw;
+                camState.cx = pose.x; camState.cy = pose.y; camState.cz = pose.z;
+                camState.cpitch = pose.rX; camState.cyaw = pose.rY;
                 camState.initedCam = true;
             }} else {{
-                const followAlpha = 0.24 + 0.35 * sPush;
-                camState.cx += (desiredX - camState.cx) * followAlpha;
-                camState.cy += (desiredY - camState.cy) * followAlpha;
-                camState.cz += (desiredZ - camState.cz) * followAlpha;
-                camState.cpitch += (targetPitch - camState.cpitch) * followAlpha;
-                camState.cyaw = lerpAngle(camState.cyaw, targetYaw, followAlpha);
+                // Ramp smoothing alpha to ~0.95 near u=1.0 so terminal frame lands at ZERO lag on 1st-person pose!
+                const alpha = 0.26 + 0.70 * Math.pow(u, 2.2);
+                camState.cx += (pose.x - camState.cx) * alpha;
+                camState.cy += (pose.y - camState.cy) * alpha;
+                camState.cz += (pose.z - camState.cz) * alpha;
+                camState.cpitch += (pose.rX - camState.cpitch) * alpha;
+                camState.cyaw = lerpAngle(camState.cyaw, pose.rY, alpha);
             }}
-
-            const roll = -orbDir * 2.8 * Math.sin(Math.PI * sOrb) * (1.0 - sPush);
-            const fov = 82.0 + 8.0 * sPush;
 
             return {{
                 x: camState.cx, y: camState.cy, z: camState.cz,
-                rX: camState.cpitch, rY: camState.cyaw, rZ: roll, fov: fov
+                rX: camState.cpitch, rY: camState.cyaw, rZ: pose.rZ, fov: pose.fov
+            }};
+        }}
+
+        if (activeCamMode === "CAM_BRIDGE_ORBIT" && activeTake.flythrough) {{
+            // Unified Single-Take: Demo is ALREADY in target round pre-time (target player alive & moving!),
+            // flying along collision-free corridor spline and blending C2-continuously onto live 120-deg vertical-arc orbit!
+            const cur = updateOwnerTrail(activeTake);
+            const fly = activeTake.flythrough;
+            const basePts = fly.waypoints || [];
+            if (basePts.length < 2) return;
+
+            const oc = activeTake.orbitCfg || {{}};
+            const stTick = (oc.bridge_start_tick !== undefined) ? oc.bridge_start_tick : activeTake.startTick;
+            const etTick = (oc.bridge_end_tick !== undefined) ? oc.bridge_end_tick : activeTake.endTick;
+            const flyRatio = oc.fly_ratio || 0.48;
+
+            if (camState === null) {{
+                const fallbackPt = basePts[basePts.length - 1];
+                camState = {{
+                    px: cur ? cur.x : fallbackPt[0],
+                    py: cur ? cur.y : fallbackPt[1],
+                    pz: cur ? cur.z : fallbackPt[2],
+                    pyaw: cur ? cur.yaw : 0.0,
+                    ppitch: cur ? cur.pitch : 0.0,
+                    uCont: undefined,
+                    cx: basePts[0][0], cy: basePts[0][1], cz: basePts[0][2],
+                    cpitch: (fly.start_angles && fly.start_angles[0]) || 0.0,
+                    cyaw: (fly.start_angles && fly.start_angles[1]) || 0.0,
+                    initedCam: false
+                }};
+            }} else if (cur) {{
+                const pAlpha = (camState.uCont !== undefined && camState.uCont > 0.78) ? 0.65 : 0.30;
+                camState.px += (cur.x - camState.px) * pAlpha;
+                camState.py += (cur.y - camState.py) * pAlpha;
+                camState.pz += (cur.z - camState.pz) * pAlpha;
+                camState.pyaw = lerpAngle(camState.pyaw, cur.yaw, pAlpha);
+                camState.ppitch += (cur.pitch - camState.ppitch) * pAlpha;
+            }}
+
+            const uTotal = advanceSmoothProgress(camState, stTick, etTick);
+
+            // Live 120-deg orbit entry pose around the live moving player!
+            const orbStartU = Math.max(0.18, flyRatio - 0.14);
+            const flyEndU = Math.min(0.82, flyRatio + 0.08);
+            const uFly = Math.max(0.0, Math.min(1.0, uTotal / flyEndU));
+            const uOrb = Math.max(0.0, Math.min(1.0, (uTotal - orbStartU) / Math.max(0.15, 1.0 - orbStartU)));
+
+            const orbEntryPose = eval120VerticalArcOrbit(
+                camState.px, camState.py, camState.pz, camState.pyaw, camState.ppitch, oc, 0.0
+            );
+            const orbCurPose = eval120VerticalArcOrbit(
+                camState.px, camState.py, camState.pz, camState.pyaw, camState.ppitch, oc, uOrb
+            );
+
+            // Dynamically bend final 2 corridor waypoints onto the live moving player's 120-deg orbit entry point!
+            const pts = basePts.map(p => [p[0], p[1], p[2]]);
+            const nP = pts.length;
+            pts[nP - 1] = [orbEntryPose.x, orbEntryPose.y, orbEntryPose.z];
+            if (nP >= 3) {{
+                pts[nP - 2] = [
+                    0.50 * pts[nP - 2][0] + 0.50 * (0.5 * pts[nP - 3][0] + 0.5 * orbEntryPose.x),
+                    0.50 * pts[nP - 2][1] + 0.50 * (0.5 * pts[nP - 3][1] + 0.5 * orbEntryPose.y),
+                    0.50 * pts[nP - 2][2] + 0.50 * (0.5 * pts[nP - 3][2] + 0.5 * orbEntryPose.z),
+                ];
+            }}
+
+            const sFly = smoothstep5(uFly);
+            const flyPos = evalCatmullRom(pts, sFly);
+            const pBack = evalCatmullRom(pts, Math.max(0.0, sFly - 0.045));
+            const pAhead = evalCatmullRom(pts, Math.min(1.0, sFly + 0.08));
+            const tang = calcLookAngles(flyPos[0], flyPos[1], flyPos[2], pAhead[0], pAhead[1], pAhead[2]);
+
+            let flyPitch = tang.pitch;
+            let flyYaw = tang.yaw;
+            if (fly.start_angles && fly.start_angles.length === 2) {{
+                const w0 = Math.pow(1.0 - uFly, 3.0);
+                flyPitch = flyPitch + (fly.start_angles[0] - flyPitch) * w0;
+                flyYaw = lerpAngle(flyYaw, fly.start_angles[1], w0);
+            }}
+
+            // As corridor flight approaches target player (uFly > 0.36), smoothly lock gaze onto the LIVE moving player!
+            if (uFly > 0.36) {{
+                const wSubj = smoothstep5((uFly - 0.36) / 0.60);
+                const lookSubj = calcLookAngles(
+                    flyPos[0], flyPos[1], flyPos[2],
+                    camState.px, camState.py, camState.pz - 10.0
+                );
+                flyPitch = flyPitch * (1.0 - wSubj) + lookSubj.pitch * wSubj;
+                flyYaw = lerpAngle(flyYaw, lookSubj.yaw, wSubj);
+            }}
+
+            const prevTang = calcLookAngles(pBack[0], pBack[1], pBack[2], flyPos[0], flyPos[1], flyPos[2]);
+            const yawTurn = ((tang.yaw - prevTang.yaw + 540.0) % 360.0) - 180.0;
+            const flyRoll = Math.max(-8.0, Math.min(8.0, -yawTurn * 0.22)) * Math.sin(Math.PI * uFly);
+            const flyFov = 84.0 + 10.0 * Math.sin(Math.PI * uFly);
+
+            // C2-smooth quintic blend across [orbStartU .. flyEndU] from corridor flight straight onto 120-deg vertical-arc orbit!
+            const blendW = smoothstep5((uTotal - orbStartU) / Math.max(0.08, flyEndU - orbStartU));
+            const desX = flyPos[0] * (1.0 - blendW) + orbCurPose.x * blendW;
+            const desY = flyPos[1] * (1.0 - blendW) + orbCurPose.y * blendW;
+            const desZ = flyPos[2] * (1.0 - blendW) + orbCurPose.z * blendW;
+            const desPitch = flyPitch * (1.0 - blendW) + orbCurPose.rX * blendW;
+            const desYaw = lerpAngle(flyYaw, orbCurPose.rY, blendW);
+            const desRoll = flyRoll * (1.0 - blendW) + orbCurPose.rZ * blendW;
+            const desFov = flyFov * (1.0 - blendW) + orbCurPose.fov * blendW;
+
+            if (!camState.initedCam) {{
+                camState.cx = desX; camState.cy = desY; camState.cz = desZ;
+                camState.cpitch = desPitch; camState.cyaw = desYaw;
+                camState.initedCam = true;
+            }} else {{
+                const alpha = 0.30 + 0.66 * Math.pow(uTotal, 2.4);
+                camState.cx += (desX - camState.cx) * alpha;
+                camState.cy += (desY - camState.cy) * alpha;
+                camState.cz += (desZ - camState.cz) * alpha;
+                camState.cpitch += (desPitch - camState.cpitch) * alpha;
+                camState.cyaw = lerpAngle(camState.cyaw, desYaw, alpha);
+            }}
+
+            return {{
+                x: camState.cx, y: camState.cy, z: camState.cz,
+                rX: camState.cpitch, rY: camState.cyaw, rZ: desRoll, fov: desFov
+            }};
+        }}
+
+        if (activeCamMode === "CAM_OUTRO_PULLBACK") {{
+            // Finale Aerial Crane Pullback: pulls camera far back & high up into open space while keeping gaze locked on target!
+            const cur = updateOwnerTrail(activeTake);
+            const ocfg = activeTake.outroCfg || {{}};
+            const stTick = (ocfg.pull_start_tick !== undefined) ? ocfg.pull_start_tick : activeTake.startTick;
+            const etTick = (ocfg.pull_end_tick !== undefined) ? ocfg.pull_end_tick : activeTake.endTick;
+            const pullYaw = (ocfg.pull_yaw !== undefined) ? ocfg.pull_yaw : 0.0;
+            const pullDist = ocfg.pull_dist || 235.0;
+            const pullHeight = ocfg.pull_height || 152.0;
+
+            if (camState === null) {{
+                if (!cur) return;
+                camState = {{
+                    px: cur.x, py: cur.y, pz: cur.z,
+                    pyaw: cur.yaw, ppitch: cur.pitch,
+                    uCont: undefined,
+                    cx: cur.x, cy: cur.y, cz: cur.z + 10.0,
+                    cpitch: cur.pitch, cyaw: cur.yaw,
+                    initedCam: false
+                }};
+            }} else if (cur) {{
+                camState.px += (cur.x - camState.px) * 0.20;
+                camState.py += (cur.y - camState.py) * 0.20;
+                camState.pz += (cur.z - camState.pz) * 0.20;
+            }}
+
+            const u = advanceSmoothProgress(camState, stTick, etTick);
+            const sDecel = 1.0 - Math.pow(1.0 - u, 2.25);
+
+            const distR = 26.0 + (pullDist - 26.0) * sDecel;
+            const liftZ = 10.0 + (pullHeight - 10.0) * Math.pow(u, 1.18);
+            const startBackYaw = ((camState.pyaw + 360.0) % 360.0) - 180.0;
+            const azDeg = lerpAngle(startBackYaw, pullYaw, Math.pow(sDecel, 0.85));
+            const azRad = (azDeg * Math.PI) / 180.0;
+
+            const desX = camState.px + distR * Math.cos(azRad);
+            const desY = camState.py + distR * Math.sin(azRad);
+            const desZ = camState.pz + liftZ;
+
+            // Gaze stays locked squarely on the target protagonist below as camera cranes high and far away!
+            const look = calcLookAngles(desX, desY, desZ, camState.px, camState.py, camState.pz - 14.0);
+            const desFov = 86.0 - 6.0 * sDecel;
+
+            if (!camState.initedCam) {{
+                camState.cx = desX; camState.cy = desY; camState.cz = desZ;
+                camState.cpitch = look.pitch; camState.cyaw = look.yaw;
+                camState.initedCam = true;
+            }} else {{
+                const alpha = 0.22;
+                camState.cx += (desX - camState.cx) * alpha;
+                camState.cy += (desY - camState.cy) * alpha;
+                camState.cz += (desZ - camState.cz) * alpha;
+                camState.cpitch += (look.pitch - camState.cpitch) * alpha;
+                camState.cyaw = lerpAngle(camState.cyaw, look.yaw, alpha);
+            }}
+
+            return {{
+                x: camState.cx, y: camState.cy, z: camState.cz,
+                rX: camState.cpitch, rY: camState.cyaw, rZ: 1.2 * sDecel, fov: desFov
             }};
         }}
 
@@ -717,6 +949,7 @@ def run_hlae_batch_capture(
     inter_bridges: list[InterHighlightBridgePlan] | None = None,
     capture_fps: int = 60,
     resolution_mode: str = "game_stretched_1080p",
+    export_mode: str = "both",
     log_cb: Callable[[str], None] | None = None,
     progress_cb: Callable[[float, str], None] | None = None,
     cancel_event: threading.Event | None = None,
@@ -793,18 +1026,21 @@ def run_hlae_batch_capture(
             f"{capture_fps}FPS 实时流畅管线，结束后自动还原游戏配置)"
         )
 
-    director_js_path = snippets_dir / "auto_director.js"
-    director_js_path.write_text(
-        generate_director_js(plans, inter_bridges=inter_bridges, capture_fps=capture_fps),
-        encoding="utf-8",
+    director_js = generate_director_js(
+        plans,
+        inter_bridges=inter_bridges,
+        capture_fps=capture_fps,
+        export_mode=export_mode,
     )
+    director_js_path = snippets_dir / "auto_director.js"
+    director_js_path.write_text(director_js, encoding="utf-8")
 
     csgo_dir = cs2_root / "game" / "csgo"
     staged_dem = csgo_dir / "auto_stage.dem"
     staged_cfg = csgo_dir / "cfg" / "auto_stage.cfg"
     console_log = csgo_dir / "console.log"
 
-    total_takes = sum(len(p.takes) for p in plans) + len(inter_bridges or [])
+    total_takes = director_js.count('"mode":')
     exact_start_ticks: dict[str, int] = {}
 
     try:

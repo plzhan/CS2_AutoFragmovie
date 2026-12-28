@@ -251,9 +251,9 @@ def _render_subclip(
 
     if seg.kind == "ENEMY":
         grade = "eq=contrast=1.06:saturation=0.94:brightness=-0.01,vignette=PI/5.2"
-    elif seg.kind == "CAM_FLYTHROUGH":
+    elif seg.kind in ("CAM_FLYTHROUGH", "CAM_BRIDGE_ORBIT"):
         grade = "eq=contrast=1.09:saturation=1.16:brightness=-0.005,vignette=PI/4.6"
-    elif seg.kind in ("CAM_INTRO", "CLUTCH_CAM"):
+    elif seg.kind in ("CAM_INTRO", "CLUTCH_CAM", "CAM_OUTRO"):
         grade = "eq=contrast=1.08:saturation=1.14:brightness=-0.008,vignette=PI/5.0"
     else:
         grade = "eq=contrast=1.06:saturation=1.15:brightness=-0.003,unsharp=5:5:0.40:5:5:0.0,vignette=PI/5.8"
@@ -378,7 +378,9 @@ def _render_subclip(
 
 
 _SEG_KIND_LABELS = {
-    "CAM_INTRO": "开场 180°环绕运镜",
+    "CAM_INTRO": "开场 120°弧线环绕入眼",
+    "CAM_BRIDGE_ORBIT": "跨多杀移步接120°弧线入眼",
+    "CAM_OUTRO": "终章高空拉远凝视目标",
     "CAM_FLYTHROUGH": "跨多杀 3D 移步换境",
     "CLUTCH_CAM": "残局 3D 战术机位",
     "ENEMY": "敌方第一视角",
@@ -578,6 +580,12 @@ def compose_single_round(
         if seg.kind == "CAM_FLYTHROUGH":
             arr *= 0.42
             flythrough_ranges.append((item["start"], item["end"]))
+        elif seg.kind == "CAM_BRIDGE_ORBIT":
+            arr *= 0.52
+            seg_span = item["end"] - item["start"]
+            flythrough_ranges.append((item["start"], item["start"] + seg_span * 0.55))
+        elif seg.kind == "CAM_OUTRO":
+            arr *= 0.55
         i0 = max(0, int(item["start"] * SR))
         fi_s = timeline[idx - 1]["tdur_out"] if idx > 0 else 0.25
         fo_s = item["tdur_out"] if idx < len(timeline) - 1 else 1.15
@@ -622,6 +630,46 @@ def compose_single_round(
                     "style": "HeroSub",
                     "layer": 2,
                     "text": r"{\fad(260,200)}" + seg.hero_sub,
+                })
+        elif seg.kind == "CAM_BRIDGE_ORBIT":
+            seg_d = max(1.0, item["end"] - item["start"])
+            mid_t = item["start"] + seg_d * 0.44
+            ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(160,160)}" + seg.pov_title})
+            if seg.hero_title:
+                ass_events.append({
+                    "start": mid_t,
+                    "end": en,
+                    "style": "HeroTitle",
+                    "layer": 2,
+                    "text": r"{\fad(220,180)}" + seg.hero_title,
+                })
+            if seg.hero_sub:
+                ass_events.append({
+                    "start": mid_t + 0.12,
+                    "end": en,
+                    "style": "HeroSub",
+                    "layer": 2,
+                    "text": r"{\fad(220,180)}" + seg.hero_sub,
+                })
+        elif seg.kind == "CAM_OUTRO":
+            # Fade subtitles out gently before the final fade-to-black closes the movie!
+            sub_end = max(st + 0.6, item["end"] - 0.85)
+            ass_events.append({"start": st, "end": sub_end, "style": "PovCam", "text": r"{\fad(180,350)}" + seg.pov_title})
+            if seg.hero_title:
+                ass_events.append({
+                    "start": item["start"] + 0.12,
+                    "end": sub_end,
+                    "style": "HeroTitle",
+                    "layer": 2,
+                    "text": r"{\fad(200,420)}" + seg.hero_title,
+                })
+            if seg.hero_sub:
+                ass_events.append({
+                    "start": item["start"] + 0.22,
+                    "end": sub_end,
+                    "style": "HeroSub",
+                    "layer": 2,
+                    "text": r"{\fad(220,420)}" + seg.hero_sub,
                 })
         elif seg.kind in ("CLUTCH_CAM", "CAM_FLYTHROUGH"):
             ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(140,140)}" + seg.pov_title})
@@ -698,10 +746,14 @@ def compose_single_round(
     ass_path = r_work / "hud.ass"
     write_ass_overlay(ass_path, ass_events, total_dur, play_w=play_w, play_h=play_h)
     ass_esc = ass_path.as_posix().replace(":", r"\:")
+    # Smoothly fade out to 100% pure black screen at the finale (holding 0.28s of pure #000000 black at tail!)
+    fade_out_dur = 1.25
+    black_hold_dur = 0.28
+    fade_out_st = max(0.0, total_dur - fade_out_dur - black_hold_dur)
     final_vf = (
         f"ass='{ass_esc}',"
         f"fade=t=in:st=0:d=0.42,"
-        f"fade=t=out:st={max(0.0, total_dur - 0.80):.3f}:d=0.80,"
+        f"fade=t=out:st={fade_out_st:.3f}:d={fade_out_dur:.3f},"
         f"format=yuv420p"
     )
 
@@ -769,38 +821,43 @@ def _build_master_collection_plan(
     inter_bridges: list[InterHighlightBridgePlan],
 ) -> RoundEditPlan:
     """
-    Combines multiple multi-kill RoundEditPlans into one unbroken continuous timeline linked by
-    inter-multikill 3D '移步换境' map-corridor bridges (e.g. 3K -> [移步换境] -> 4K -> [移步换境] -> 5K)
-    with a single continuous beat-matched soundtrack and zero black fade dips!
+    Combines multiple multi-kill RoundEditPlans into one unbroken continuous timeline:
+    - Round 1 opens with 120-deg Vertical-Arc Orbit -> 1st-Person POV;
+    - Between Round i and Round i+1: unified single-take 'CAM_BRIDGE_ORBIT' REPLACES Round i+1's separate CAM_INTRO
+      (zero double-orbit, zero flash cut — flies directly onto the moving target player's 120-deg arc into 1st-Person!);
+    - Only the VERY LAST kill of the final round plays 'CAM_OUTRO' (aerial crane pullback gazing at target -> fade to black).
     """
     bridge_map = {br.to_highlight.highlight_id: br for br in inter_bridges}
     all_takes: list[HlaeTakeSpec] = []
     master_segs: list[EditSegmentSpec] = []
+    n_plans = len(plans)
 
     for idx, pl in enumerate(plans):
+        is_last_plan = idx == (n_plans - 1)
+        has_in_bridge = (idx > 0) and (pl.highlight.highlight_id in bridge_map)
         all_takes.extend(pl.takes)
-        if idx > 0 and pl.highlight.highlight_id in bridge_map:
+
+        if has_in_bridge:
             br = bridge_map[pl.highlight.highlight_id]
             all_takes.append(br.take)
             if master_segs:
-                # Takeoff zoom from previous multi-kill finale straight into 3D '移步换境' map flight!
                 prev_last = master_segs[-1]
-                trim_ticks = int(round(pl.highlight.tickrate * 0.45))
-                new_tout = max(
-                    prev_last.t_in_ticks_from_take_start + int(round(pl.highlight.tickrate * 1.1)),
-                    prev_last.t_out_ticks_from_take_start - trim_ticks,
-                )
                 master_segs[-1] = replace(
                     prev_last,
-                    t_out_ticks_from_take_start=new_tout,
                     transition_out="zoomin",
-                    transition_dur=0.16,
+                    transition_dur=0.18,
                 )
             master_segs.append(replace(br.segment, seg_id=f"mc_{br.segment.seg_id}"))
         elif idx > 0 and master_segs:
             master_segs[-1] = replace(master_segs[-1], transition_out="fadewhite", transition_dur=0.18)
 
         for s in pl.segments:
+            # Replace standalone CAM_INTRO on rounds 2..N with the single-take CAM_BRIDGE_ORBIT above!
+            if has_in_bridge and s.kind == "CAM_INTRO":
+                continue
+            # Only run the soaring aerial crane pullback + fade-to-black after the VERY LAST kill of the collection!
+            if (not is_last_plan) and s.kind == "CAM_OUTRO":
+                continue
             master_segs.append(replace(s, seg_id=f"mc_{idx:02d}_{s.seg_id}"))
 
     base_hl = replace(plans[0].highlight, highlight_id=f"MASTER_COLLECTION_{len(plans)}")

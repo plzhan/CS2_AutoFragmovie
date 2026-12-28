@@ -80,7 +80,11 @@ class MultiKillHighlight:
     opening_tick: int = 0
     opening_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
     opening_angles: tuple[float, float] = (0.0, 0.0)
+    orbit_entry_tick: int = 0
+    orbit_entry_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    orbit_entry_angles: tuple[float, float] = (0.0, 0.0)
     orbit_profile: dict = field(default_factory=dict)
+    outro_profile: dict = field(default_factory=dict)
 
     @property
     def hs_rate_str(self) -> str:
@@ -342,22 +346,24 @@ class MapWalkedNavGraph:
         base_yaw_deg: float,
     ) -> dict:
         """
-        Evaluates open walked space around `center_eye_pos` for a 180-degree third-person orbit
-        (starting in front of player -> sweeping 180 deg around open side -> arriving 1 body-length behind).
+        Evaluates open walked space around `center_eye_pos` for a 120-degree third-person orbit
+        (starting at +/-60 deg front-quarter -> sweeping 120 deg around open side -> arriving +/-180 deg directly behind).
+        Stores both +1 and -1 side envelopes so inter-multikill corridor flights can align tangentially.
         """
         cx, cy, cz = center_eye_pos
         iz_base = int(round(cz / self.CELL_Z))
         yaw_rad = math.radians(base_yaw_deg)
+        start_off = math.pi / 3.0       # 60 deg front-quarter
+        sweep_span = 2.0 * math.pi / 3.0  # 120 deg sweep -> 180 deg behind
 
         def _probe_side(orbit_dir: int) -> tuple[float, list[float]]:
             score = 0.0
             radii = []
-            # 9 samples from s=0.0 (front of player) to s=1.0 (behind player)
             for i in range(9):
                 s = i / 8.0
-                phi = yaw_rad + orbit_dir * math.pi * s
+                phi = yaw_rad + orbit_dir * (start_off + sweep_span * s)
                 cos_p, sin_p = math.cos(phi), math.sin(phi)
-                max_open_r = 78.0  # Comfortable minimum 1-body-back fallback even near walls
+                max_open_r = 78.0
                 for test_r in (62.0, 92.0, 120.0):
                     tx = cx + test_r * cos_p
                     ty = cy + test_r * sin_p
@@ -367,7 +373,6 @@ class MapWalkedNavGraph:
                         max_open_r = max(max_open_r, test_r)
                         score += test_r
                 radii.append(max_open_r)
-            # Smooth radius envelope so camera distance glides organically
             sm = list(radii)
             for _ in range(2):
                 sm = (
@@ -379,9 +384,67 @@ class MapWalkedNavGraph:
 
         sc_pos, rad_pos = _probe_side(+1)
         sc_neg, rad_neg = _probe_side(-1)
-        if sc_pos >= sc_neg:
-            return {"orbit_dir": 1, "radii": rad_pos}
-        return {"orbit_dir": -1, "radii": rad_neg}
+        best_dir = 1 if sc_pos >= sc_neg else -1
+        best_rad = rad_pos if best_dir == 1 else rad_neg
+        return {
+            "orbit_dir": best_dir,
+            "radii": best_rad,
+            "score_pos": round(sc_pos, 1),
+            "radii_pos": rad_pos,
+            "score_neg": round(sc_neg, 1),
+            "radii_neg": rad_neg,
+        }
+
+    def compute_safe_outro_pullback(
+        self,
+        final_eye_pos: tuple[float, float, float],
+        final_yaw_deg: float,
+    ) -> dict:
+        """
+        Finds the widest open sky/courtyard azimuth around the final kill position so the finale
+        camera can pull far back (~250u) and crane high up (~155u) while gazing down at the target.
+        """
+        fx, fy, fz = final_eye_pos
+        iz_base = int(round(fz / self.CELL_Z))
+        back_yaw = ((final_yaw_deg + 180.0 + 180.0) % 360.0) - 180.0
+
+        best_score = -1.0
+        best_yaw = back_yaw
+        best_dist = 155.0
+
+        for m in range(16):
+            cand_deg = -180.0 + m * 22.5
+            cand_rad = math.radians(cand_deg)
+            cos_c, sin_c = math.cos(cand_rad), math.sin(cand_rad)
+            max_r = 105.0
+            open_acc = 0.0
+            for test_r in (68.0, 115.0, 165.0, 215.0, 265.0):
+                tx = fx + test_r * cos_c
+                ty = fy + test_r * sin_c
+                ix = int(round(tx / self.CELL_XY))
+                iy = int(round(ty / self.CELL_XY))
+                if any((ix, iy, iz_base + dz) in self.nodes for dz in (-1, 0, 1, 2)):
+                    max_r = test_r
+                    open_acc += test_r
+                else:
+                    # Stop extending ray once we hit unwalked wall boundary
+                    break
+            # Slight preference for rear/side-rear hemisphere so camera rises naturally from behind player
+            ang_diff = abs(((cand_deg - back_yaw + 180.0) % 360.0) - 180.0)
+            rear_bonus = (1.0 - ang_diff / 180.0) * 85.0
+            total_sc = open_acc + rear_bonus
+            if total_sc > best_score:
+                best_score = total_sc
+                best_yaw = cand_deg
+                best_dist = max_r
+
+        pull_dist = round(max(120.0, min(265.0, best_dist)), 1)
+        pull_height = 158.0 if pull_dist >= 185.0 else 96.0
+        return {
+            "pull_yaw": round(best_yaw, 1),
+            "pull_dist": pull_dist,
+            "pull_height": pull_height,
+        }
 
     def build_inter_highlight_flythrough(
         self,
@@ -486,12 +549,18 @@ def _build_map_nav_and_highlight_openings(
             sample_ticks.add(t)
 
     hl_open_ticks: dict[str, int] = {}
+    hl_orb_entry_ticks: dict[str, int] = {}
     for hl in highlights:
         k1_t = hl.kills[0]["tick"]
-        op_t = max(hl.round_start_tick + 32, max(hl.round_freeze_tick - int(tickrate * 0.8), k1_t - int(round(tickrate * 1.15))))
+        op_t = max(hl.round_start_tick + 32, max(hl.round_freeze_tick - int(tickrate * 0.6), k1_t - int(round(tickrate * 1.08))))
+        # Sample player's actual position ~1.75s before `op_t` (where inter-multikill flight catches the moving player!)
+        oe_t = max(hl.round_start_tick + 32, op_t - int(round(tickrate * 1.75)))
         hl.opening_tick = op_t
+        hl.orbit_entry_tick = oe_t
         hl_open_ticks[hl.highlight_id] = op_t
+        hl_orb_entry_ticks[hl.highlight_id] = oe_t
         sample_ticks.add(op_t)
+        sample_ticks.add(oe_t)
 
     if not sample_ticks:
         return MapWalkedNavGraph({}, {})
@@ -507,10 +576,11 @@ def _build_map_nav_and_highlight_openings(
     if df.empty:
         return MapWalkedNavGraph({}, {})
 
-    # 1) Populate each highlight's exact opening eye position & angles
+    # 1) Populate each highlight's exact opening & orbit-handover eye position/angles
     df_sid_str = df["steamid"].astype(str).str.strip()
     for hl in highlights:
         op_t = hl_open_ticks[hl.highlight_id]
+        oe_t = hl_orb_entry_ticks[hl.highlight_id]
         k0 = hl.kills[0]
         sub = df[(df["tick"] == op_t) & (df_sid_str == hl.player_steamid)]
         if not sub.empty:
@@ -525,6 +595,20 @@ def _build_map_nav_and_highlight_openings(
         else:
             hl.opening_pos = (k0["attacker_pos"][0], k0["attacker_pos"][1], k0["attacker_pos"][2] + 64.0)
             hl.opening_angles = k0["attacker_angles"]
+
+        sub_oe = df[(df["tick"] == oe_t) & (df_sid_str == hl.player_steamid)]
+        if not sub_oe.empty:
+            r1 = sub_oe.iloc[0]
+            ex = _safe_float(r1.get("X"), hl.opening_pos[0])
+            ey = _safe_float(r1.get("Y"), hl.opening_pos[1])
+            ez = _safe_float(r1.get("Z"), hl.opening_pos[2] - 64.0) + 64.0
+            epitch = _safe_float(r1.get("pitch"), hl.opening_angles[0])
+            eyaw = _safe_float(r1.get("yaw"), hl.opening_angles[1])
+            hl.orbit_entry_pos = (ex, ey, ez)
+            hl.orbit_entry_angles = (epitch, eyaw)
+        else:
+            hl.orbit_entry_pos = hl.opening_pos
+            hl.orbit_entry_angles = hl.opening_angles
 
     # 2) Vectorized extraction of alive walked points & edges
     alive_mask = df["is_alive"].fillna(True).astype(bool) & df["X"].notna() & df["Y"].notna() & df["Z"].notna()
@@ -599,7 +683,10 @@ def _build_map_nav_and_highlight_openings(
 
     nav = MapWalkedNavGraph(nodes, adj)
     for hl in highlights:
-        hl.orbit_profile = nav.compute_safe_orbit_profile(hl.opening_pos, hl.opening_angles[1])
+        hl.orbit_profile = nav.compute_safe_orbit_profile(hl.orbit_entry_pos, hl.orbit_entry_angles[1])
+        lk = hl.kills[-1]
+        final_eye = (lk["attacker_pos"][0], lk["attacker_pos"][1], lk["attacker_pos"][2] + 64.0)
+        hl.outro_profile = nav.compute_safe_outro_pullback(final_eye, lk["attacker_angles"][1])
     return nav
 
 

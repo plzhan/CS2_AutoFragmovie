@@ -797,7 +797,7 @@ class AutoFragmovieApp(ctk.CTk):
         self.var_3d_cam = tk.BooleanVar(value=bool(self.settings.get("enable_3d_cam", True)))
         ctk.CTkSwitch(
             sec2,
-            text="启用开场 180°环绕切入主视角 & 跨多杀 3D 移步换境",
+            text="启用 120°高低弧环绕入眼 · 跨多杀一镜移步 & 终章拉升俯瞰",
             variable=self.var_3d_cam,
             progress_color=ACCENT_CYAN,
             font=("Microsoft YaHei UI", 12),
@@ -1468,7 +1468,7 @@ class AutoFragmovieApp(ctk.CTk):
         ).grid(row=0, column=2, padx=8, pady=(8, 1), sticky="ew")
 
         route = " ➔ ".join([k["callout"] for k in hl.kills if k["callout"]]) or "多点位正面交锋"
-        line2 = f"标签: {hl.badge_title}   |   路线: {route}   |   开场: 退身位180°环绕入眼   |   内部: 随机闪白+动模   |   高光分: {int(hl.score)}"
+        line2 = f"标签: {hl.badge_title}   |   路线: {route}   |   运镜: 120°高低弧入眼 + 终章拉升   |   高光分: {int(hl.score)}"
         ctk.CTkLabel(
             card,
             text=line2,
@@ -1634,6 +1634,7 @@ class AutoFragmovieApp(ctk.CTk):
                     inter_bridges=inter_bridges,
                     capture_fps=cfg["capture_fps"],
                     resolution_mode=cfg["resolution_mode"],
+                    export_mode=cfg["export_mode"],
                     log_cb=self._append_log,
                     progress_cb=lambda f, msg: self._set_stage(0.05 + f * 0.53, f"阶段 1/2 (CS2全屏内录): {msg}"),
                     cancel_event=self.cancel_event,
