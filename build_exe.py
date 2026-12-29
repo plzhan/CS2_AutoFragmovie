@@ -305,9 +305,12 @@ def verify_standalone_exe():
     for line in report.strip().splitlines():
         print(f"      [SELF-TEST] {line}")
 
-    # Clean self-test cache & ensure no personal settings.json exists before zipping
+    # Clean self-test cache, temporary HLAE ffmpeg.ini & ensure no personal settings.json exists before zipping
     shutil.rmtree(DIST_APP_DIR / "cache", ignore_errors=True)
     (DIST_APP_DIR / "cache" / "tmp").mkdir(parents=True, exist_ok=True)
+    ff_ini_self_test = DIST_APP_DIR / "tools" / "hlae" / "ffmpeg" / "ffmpeg.ini"
+    if ff_ini_self_test.exists():
+        ff_ini_self_test.unlink()
     settings_json = DIST_APP_DIR / "settings.json"
     if settings_json.exists():
         settings_json.unlink()

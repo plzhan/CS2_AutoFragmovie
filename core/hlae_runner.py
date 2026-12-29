@@ -6,6 +6,7 @@ Automated HLAE + CS2 Multi-POV Batch Recorder.
 - Hides CSGOHudDemoPlayback & HudPerfStatsBasics natively via mirv_panorama (zero cropping / zero black bars).
 """
 
+import ctypes
 import json
 import os
 import shutil
@@ -30,11 +31,80 @@ def is_cs2_running() -> bool:
     return is_process_running_win32("cs2.exe")
 
 
+def _win32_read_hlae_ffmpeg_ini(ini_path: Path) -> Path | None:
+    """
+    Reads `ffmpeg.ini` via the EXACT Win32 `GetPrivateProfileStringW` API that HLAE's C++
+    `AfxHookSource2.dll` invokes. Note: Windows `GetPrivateProfileStringW` forces ANSI (GBK)
+    decoding on BOM-less UTF-8 `.ini` files, which mangles Chinese installation folder paths
+    unless the `.ini` is written in UTF-16LE with BOM (`encoding='utf-16'`).
+    """
+    if not ini_path.exists():
+        return None
+    buf = ctypes.create_unicode_buffer(2048)
+    n = ctypes.windll.kernel32.GetPrivateProfileStringW(
+        "Ffmpeg",
+        "Path",
+        "",
+        buf,
+        2048,
+        str(ini_path),
+    )
+    if n <= 0 or not buf.value.strip():
+        return None
+    return Path(buf.value.strip())
+
+
+def ensure_hlae_ffmpeg_binding() -> Path:
+    """
+    Binds HLAE (`tools/hlae/ffmpeg/ffmpeg.ini`) to our bundled `imageio-ffmpeg` binary using
+    UTF-16LE with BOM (`encoding='utf-16'`) and verifies via Win32 `GetPrivateProfileStringW`
+    that non-ASCII / Chinese portable directories resolve with zero mojibake.
+    """
+    import imageio_ffmpeg
+
+    ffmpeg_bin = Path(imageio_ffmpeg.get_ffmpeg_exe()).resolve()
+    if not ffmpeg_bin.exists():
+        raise FileNotFoundError(f"未找到内置 FFmpeg 编码器: {ffmpeg_bin}")
+
+    ffmpeg_ini = HLAE_DIR / "ffmpeg" / "ffmpeg.ini"
+    resolved = _win32_read_hlae_ffmpeg_ini(ffmpeg_ini)
+    if resolved is not None and resolved.exists():
+        try:
+            if resolved.resolve() == ffmpeg_bin:
+                return resolved
+        except OSError:
+            pass
+
+    ffmpeg_ini.parent.mkdir(parents=True, exist_ok=True)
+    # CRITICAL: Must use UTF-16LE with BOM (`utf-16`) + CRLF so Win32 GetPrivateProfileStringW
+    # preserves Chinese / Unicode directory names on every Windows locale!
+    ffmpeg_ini.write_text(f"[Ffmpeg]\r\nPath={ffmpeg_bin}\r\n", encoding="utf-16")
+
+    resolved = _win32_read_hlae_ffmpeg_ini(ffmpeg_ini)
+    if resolved is not None and resolved.exists():
+        return resolved
+
+    # Ultimate fallback: link/copy directly to HLAE's native wide-char relative path `ffmpeg/bin/ffmpeg.exe`
+    local_ff = HLAE_DIR / "ffmpeg" / "bin" / "ffmpeg.exe"
+    local_ff.parent.mkdir(parents=True, exist_ok=True)
+    if not local_ff.exists():
+        try:
+            os.link(ffmpeg_bin, local_ff)
+        except OSError:
+            shutil.copy2(ffmpeg_bin, local_ff)
+    try:
+        ffmpeg_ini.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return local_ff
+
+
 def generate_director_js(
     plans: list[RoundEditPlan],
     inter_bridges: list[InterHighlightBridgePlan] | None = None,
     capture_fps: int = 60,
     export_mode: str = "both",
+    out_take_names: list[str] | None = None,
 ) -> str:
     """Serialize all HlaeTakeSpecs (per-round + single-take inter-multikill '移步换境+120°弧线入眼' bridges) into HLAE JS."""
     js_takes = []
@@ -109,6 +179,10 @@ def generate_director_js(
 
         for t in (sweep_a_intros + sweep_a_hero + sweep_a_outro + sweep_b_cutaways):
             _append_take(owner_sid, t)
+
+    if out_take_names is not None:
+        out_take_names.clear()
+        out_take_names.extend(t["name"] for t in js_takes)
 
     takes_json = json.dumps(js_takes, ensure_ascii=False, indent=2)
     rec_dir_escaped = str(TAKES_DIR).replace("\\", "\\\\")
@@ -1368,25 +1442,8 @@ def run_hlae_batch_capture(
     if is_cs2_running():
         raise RuntimeError("检测到 CS2 当前正在运行！请先关闭正在运行的 CS2 游戏客户端后再启动自动录制。")
 
-    # Automatically bind HLAE's ffmpeg.ini to imageio-ffmpeg's binary so new GitHub users need zero manual FFmpeg setup!
-    try:
-        import imageio_ffmpeg
-
-        ffmpeg_bin = Path(imageio_ffmpeg.get_ffmpeg_exe())
-        ffmpeg_ini = HLAE_DIR / "ffmpeg" / "ffmpeg.ini"
-        need_write_ini = True
-        if ffmpeg_ini.exists():
-            cur_ini = ffmpeg_ini.read_text(encoding="utf-8", errors="ignore")
-            for ln in cur_ini.splitlines():
-                if ln.strip().lower().startswith("path="):
-                    configured_p = Path(ln.split("=", 1)[1].strip())
-                    if configured_p.exists():
-                        need_write_ini = False
-        if need_write_ini and ffmpeg_bin.exists():
-            ffmpeg_ini.parent.mkdir(parents=True, exist_ok=True)
-            ffmpeg_ini.write_text(f"[Ffmpeg]\nPath={ffmpeg_bin}\n", encoding="utf-8")
-    except Exception:
-        pass
+    # Automatically bind HLAE's ffmpeg.ini (in UTF-16LE BOM for Chinese path compatibility!)
+    ensure_hlae_ffmpeg_binding()
 
     if TAKES_DIR.exists():
         shutil.rmtree(TAKES_DIR, ignore_errors=True)
@@ -1419,11 +1476,13 @@ def run_hlae_batch_capture(
             f"{capture_fps}FPS 实时流畅管线，结束后自动还原游戏配置)"
         )
 
+    expected_take_names: list[str] = []
     director_js = generate_director_js(
         plans,
         inter_bridges=inter_bridges,
         capture_fps=capture_fps,
         export_mode=export_mode,
+        out_take_names=expected_take_names,
     )
     director_js_path = snippets_dir / "auto_director.js"
     director_js_path.write_text(director_js, encoding="utf-8")
@@ -1433,8 +1492,9 @@ def run_hlae_batch_capture(
     staged_cfg = csgo_dir / "cfg" / "auto_stage.cfg"
     console_log = csgo_dir / "console.log"
 
-    total_takes = director_js.count('"mode":')
+    total_takes = len(expected_take_names) or director_js.count('"mode":')
     exact_start_ticks: dict[str, int] = {}
+    afx_errors: list[str] = []
 
     try:
         for f in (staged_dem, staged_cfg, console_log):
@@ -1516,6 +1576,11 @@ def run_hlae_batch_capture(
                                     f"CS2 拒绝播放该旧版录像 ({line.strip()})。\n"
                                     f"原因：该 Demo 录制于旧版 CS2 协议，需在 Steam库 -> 右键 Counter-Strike 2 -> 属性 -> 测试版 中切换对应旧版本分支，或使用当前新版本录制的 Demo。"
                                 )
+                            if "afxerror:" in low_l or "error: could not create" in low_l:
+                                err_clean = line.strip()
+                                afx_errors.append(err_clean)
+                                if log_cb:
+                                    log_cb(f"[HLAE 底层错误] {err_clean}")
                             if "[AUTO_DIRECTOR]" in line:
                                 msg = line.split("[AUTO_DIRECTOR]", 1)[1].strip()
                                 if log_cb:
@@ -1549,6 +1614,19 @@ def run_hlae_batch_capture(
                 raise TimeoutError(f"CS2 录制超时（>{timeout_sec}s），已自动保护退出。")
 
             time.sleep(0.35)
+
+        # Verify all expected takes actually wrote non-empty video.mp4 files before entering Stage 2
+        missing_takes = [
+            tname for tname in expected_take_names
+            if not (TAKES_DIR / tname / "video.mp4").exists() or (TAKES_DIR / tname / "video.mp4").stat().st_size < 256
+        ]
+        if missing_takes:
+            afx_hint = ("\nHLAE 底层报错: " + " | ".join(afx_errors[:3])) if afx_errors else ""
+            preview_missing = ", ".join(missing_takes[:4]) + (f" 等共 {len(missing_takes)} 段" if len(missing_takes) > 4 else "")
+            raise RuntimeError(
+                f"HLAE 录制结束后缺失机位视频文件 ({preview_missing})。\n"
+                f"录制存放目录: {TAKES_DIR}{afx_hint}"
+            )
 
         return exact_start_ticks
 

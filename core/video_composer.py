@@ -879,9 +879,9 @@ def compose_single_round(
         if log_cb:
             log_cb(f"  ♪ 已锁定外部 BGM 高能副歌起点 {bgm_offset:.2f}s，正在并发渲染分镜与鼓点对齐...")
 
-    # 1) Pre-probe distinct take files (cached across split & merge!)
+    # 1) Pre-probe distinct take files in timeline playback order (cached across split & merge!)
     probe_map = shared_probe_cache if shared_probe_cache is not None else {}
-    unique_tnames = sorted({s.take_name for s in plan.segments if s.take_name not in probe_map})
+    unique_tnames = list(dict.fromkeys(s.take_name for s in plan.segments if s.take_name not in probe_map))
     if unique_tnames:
         def _probe_one(tn: str):
             vp, wp = find_take_media(tn)
