@@ -1143,6 +1143,35 @@ def build_round_edit_plan(
         t for t in (player_takes + duel_takes + enemy_takes + cam_takes)
         if t.take_name in used_take_names
     ]
+
+    # Tight-trim POV & CAM_DUEL_3P take recording windows around actually-used segment slices
+    # (+0.34s head buffer for beat-snap lead extension, +0.18s tail buffer) & tighten goto_tick preroll to 1.10s!
+    head_pad = s_ticks(0.34)
+    tail_pad = s_ticks(0.18)
+    preroll_ticks = s_ticks(1.10)
+    segs_by_take: dict[str, list[EditSegmentSpec]] = {}
+    for seg in segments:
+        segs_by_take.setdefault(seg.take_name, []).append(seg)
+
+    for tk in all_takes:
+        t_segs = segs_by_take.get(tk.take_name, [])
+        if t_segs and tk.mode in ("POV", "CAM_DUEL_3P"):
+            min_rel_in = min(s.t_in_ticks_from_take_start for s in t_segs)
+            max_rel_out = max(s.t_out_ticks_from_take_start for s in t_segs)
+            shift_in = max(0, min_rel_in - head_pad)
+            new_end = min(tk.end_tick, tk.start_tick + max_rel_out + tail_pad)
+            new_start = tk.start_tick + shift_in
+            if new_end - new_start >= s_ticks(0.45):
+                if shift_in > 0:
+                    tk.start_tick = int(new_start)
+                    for s in t_segs:
+                        s.t_in_ticks_from_take_start -= shift_in
+                        s.t_out_ticks_from_take_start -= shift_in
+                        s.impact_ticks_from_take_start = [imp - shift_in for imp in s.impact_ticks_from_take_start]
+                tk.end_tick = int(new_end)
+        if tk.goto_tick is not None:
+            tk.goto_tick = int(max(hl.round_start_tick + 20, tk.start_tick - preroll_ticks))
+
     return RoundEditPlan(
         highlight=hl,
         takes=all_takes,

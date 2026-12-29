@@ -6,7 +6,11 @@ Native-Aspect Cinematic Video Composer & Split/Merge Collection Exporter.
 - Dynamically scales libass tactical HUD to match exact output resolution (PlayResX / PlayResY).
 """
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
+import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -35,6 +39,7 @@ from .config import (
     OUTPUTS_DIR,
     POST_DIR,
     TAKES_DIR,
+    TMP_DIR,
     clean_temp_cache,
     enforce_e_drive_temp,
     hidden_subprocess_kwargs,
@@ -45,6 +50,99 @@ from .styles import DirectorConfig, STYLE_TEMPLATES, get_segment_color_grade
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 OUT_FPS = 60
+MAX_SINGLE_GRAPH_SEGS = 20
+_DETECTED_GPU_BACKEND: str | None = None
+_GPU_PROBE_LOCK = threading.Lock()
+
+
+def detect_best_h264_encoder(output_crf: int = 16) -> tuple[str, str, list[str]]:
+    """
+    Auto-detects available GPU hardware H.264 encoder (NVIDIA NVENC / AMD AMF / Intel QSV),
+    falling back seamlessly to multi-core libx264 when no hardware encoder is accessible.
+    Returns (backend_id, human_label, ffmpeg_video_codec_args).
+    """
+    global _DETECTED_GPU_BACKEND
+    crf = max(12, min(28, int(output_crf)))
+
+    with _GPU_PROBE_LOCK:
+        if _DETECTED_GPU_BACKEND is None:
+            TMP_DIR.mkdir(parents=True, exist_ok=True)
+            probe_out = TMP_DIR / f"_gpu_enc_probe_{os.getpid()}.mp4"
+            candidates = [
+                ("h264_nvenc", ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "18", "-b:v", "0"]),
+                ("h264_amf", ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "18", "-qp_p", "18"]),
+                ("h264_qsv", ["-c:v", "h264_qsv", "-global_quality", "18"]),
+            ]
+            chosen = "libx264"
+            for enc_id, test_args in candidates:
+                try:
+                    r = subprocess.run(
+                        [
+                            FFMPEG, "-y",
+                            "-f", "lavfi", "-i", "testsrc=size=256x256:rate=30:duration=0.2",
+                            "-pix_fmt", "yuv420p",
+                            *test_args,
+                            str(probe_out),
+                        ],
+                        capture_output=True,
+                        timeout=8,
+                        **hidden_subprocess_kwargs(),
+                    )
+                    if r.returncode == 0 and probe_out.exists() and probe_out.stat().st_size > 200:
+                        chosen = enc_id
+                        break
+                except Exception:
+                    continue
+            try:
+                if probe_out.exists():
+                    probe_out.unlink()
+            except OSError:
+                pass
+            _DETECTED_GPU_BACKEND = chosen
+
+    backend = _DETECTED_GPU_BACKEND or "libx264"
+    if backend == "h264_nvenc":
+        nv_cq = min(30, crf + 3)
+        return (
+            backend,
+            "NVIDIA NVENC 显卡硬件加速",
+            [
+                "-c:v", "h264_nvenc",
+                "-preset", "p4",
+                "-rc", "vbr",
+                "-cq", str(nv_cq),
+                "-b:v", "0",
+                "-maxrate", "45M",
+                "-bufsize", "90M",
+                "-pix_fmt", "yuv420p",
+            ],
+        )
+    if backend == "h264_amf":
+        amf_qpi = min(30, crf + 4)
+        amf_qpp = min(32, crf + 6)
+        return (
+            backend,
+            "AMD AMF 显卡硬件加速",
+            [
+                "-c:v", "h264_amf",
+                "-quality", "balanced",
+                "-rc", "cqp",
+                "-qp_i", str(amf_qpi),
+                "-qp_p", str(amf_qpp),
+                "-pix_fmt", "yuv420p",
+            ],
+        )
+    if backend == "h264_qsv":
+        return (
+            backend,
+            "Intel QSV 硬件加速",
+            ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", str(crf + 1), "-pix_fmt", "yuv420p"],
+        )
+    return (
+        "libx264",
+        "16线程多核 CPU x264 加速",
+        ["-c:v", "libx264", "-preset", "faster", "-crf", str(crf), "-threads", "0", "-pix_fmt", "yuv420p"],
+    )
 
 
 def _run_ffmpeg(cmd: list[str], desc: str = ""):
@@ -403,19 +501,14 @@ def _render_mvp_rear_plaque_png(plaque_path: Path, meta: dict, play_w: int, play
     return plaque_path
 
 
-def _render_subclip(
-    work_dir: Path,
+def _compute_subclip_pieces(
     seg: EditSegmentSpec,
     take_spec: HlaeTakeSpec,
     actual_take_start_tick: int,
+    vid_dur: float,
     tickrate: float,
-    capture_fps: int,
-    resolution_mode: str = "game_native",
     extra_pre_sec: float = 0.0,
-) -> dict:
-    vid_path, wav_path = find_take_media(seg.take_name)
-    in_w, in_h, vid_dur = probe_video_info(vid_path)
-
+) -> tuple[float, float, list[float], float | None, list[tuple[float, float, float, bool]]]:
     tick_shift = actual_take_start_tick - take_spec.start_tick
     t_in = max(0.0, (seg.t_in_ticks_from_take_start - tick_shift) / tickrate - extra_pre_sec)
     t_out = max(t_in + 0.30, min(vid_dur, (seg.t_out_ticks_from_take_start - tick_shift) / tickrate))
@@ -427,31 +520,7 @@ def _render_subclip(
     ]
     primary_imp_abs = impacts_abs[-1] if impacts_abs else None
 
-    grade = get_segment_color_grade(getattr(seg, "color_grade_id", "classic_vivid"), seg.kind)
-    flash_amp = float(getattr(seg, "impact_flash_boost", 0.13))
-
-    # Resolution & aspect filter: ZERO top/bottom crop, ZERO artificial black bars!
-    if resolution_mode == "game_stretched_1080p":
-        scale_vf = "scale=1920:1080:flags=lanczos,setsar=1:1"
-        out_w, out_h = 1920, 1080
-    else:
-        out_w = (in_w // 2) * 2
-        out_h = (in_h // 2) * 2
-        if out_w != in_w or out_h != in_h:
-            scale_vf = f"scale={out_w}:{out_h},setsar=1:1"
-        else:
-            scale_vf = "setsar=1:1"
-
-    plaque_png: Path | None = None
-    if seg.kind == "MVP_SHOWCASE" and getattr(seg, "mvp_plaque_meta", None):
-        plaque_png = _render_mvp_rear_plaque_png(
-            work_dir / f"{seg.seg_id}_plaque.png",
-            seg.mvp_plaque_meta,
-            out_w,
-            out_h,
-        )
-
-    pieces = []
+    pieces: list[tuple[float, float, float, bool]] = []
     if primary_imp_abs is not None and seg.slowmo_window is not None:
         pre_w, post_w, spd = seg.slowmo_window
         s0 = max(t_in, primary_imp_abs - pre_w)
@@ -466,19 +535,109 @@ def _render_subclip(
     if not pieces:
         uni_spd = max(0.25, min(1.5, float(getattr(seg, "uniform_speed", 1.0))))
         pieces = [(t_in, t_out, uni_spd, primary_imp_abs is not None)]
+    return t_in, t_out, impacts_abs, primary_imp_abs, pieces
 
-    part_vids = []
-    part_wavs = []
-    mapped_impacts = []
-    acc_dur = 0.0
 
-    for idx, (p0, p1, spd, do_flash) in enumerate(pieces):
-        pv = work_dir / f"{seg.seg_id}_p{idx}.mp4"
-        pa = work_dir / f"{seg.seg_id}_p{idx}.wav"
+def _subclip_cache_key(
+    seg: EditSegmentSpec,
+    actual_take_start_tick: int,
+    capture_fps: int,
+    resolution_mode: str,
+    extra_pre_sec: float,
+) -> str:
+    payload = {
+        "take": seg.take_name,
+        "act_st": int(actual_take_start_tick),
+        "kind": seg.kind,
+        "in": int(seg.t_in_ticks_from_take_start),
+        "out": int(seg.t_out_ticks_from_take_start),
+        "imp": list(seg.impact_ticks_from_take_start),
+        "sw": list(seg.slowmo_window) if seg.slowmo_window else None,
+        "uspd": round(float(getattr(seg, "uniform_speed", 1.0)), 3),
+        "grade": getattr(seg, "color_grade_id", "classic_vivid"),
+        "flash": round(float(getattr(seg, "impact_flash_boost", 0.13)), 3),
+        "res": resolution_mode,
+        "fps": int(capture_fps),
+        "lead": round(float(extra_pre_sec), 2),
+        "mvp": getattr(seg, "mvp_plaque_meta", None),
+    }
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()[:16]
 
+
+def _render_subclip(
+    work_dir: Path,
+    seg: EditSegmentSpec,
+    take_spec: HlaeTakeSpec,
+    actual_take_start_tick: int,
+    tickrate: float,
+    capture_fps: int,
+    resolution_mode: str = "game_native",
+    extra_pre_sec: float = 0.0,
+    media_info_override: tuple[Path, Path | None, int, int, float] | None = None,
+    shared_cache: dict[str, dict] | None = None,
+    cache_lock=None,
+) -> dict:
+    """
+    Fused Single-Invocation Subclip Renderer:
+    - Reuses already-rendered subclips from `shared_cache` across `split` and `merge` exports (0ms cache hit!)
+    - Combines multi-piece bullet-time speed ramps + audio time-stretching into 1 single FFmpeg process
+      using ultrafast CRF 13 intermediate intra-friendly encoding (8x fewer process spawns).
+    """
+    ckey = _subclip_cache_key(seg, actual_take_start_tick, capture_fps, resolution_mode, extra_pre_sec)
+    if shared_cache is not None:
+        if cache_lock is not None:
+            with cache_lock:
+                hit = shared_cache.get(ckey)
+        else:
+            hit = shared_cache.get(ckey)
+        if hit is not None and hit["video"].exists() and hit["audio"].exists():
+            return {**hit, "spec": seg}
+
+    if media_info_override is not None:
+        vid_path, wav_path, in_w, in_h, vid_dur = media_info_override
+    else:
+        vid_path, wav_path = find_take_media(seg.take_name)
+        in_w, in_h, vid_dur = probe_video_info(vid_path)
+
+    _, _, impacts_abs, primary_imp_abs, pieces = _compute_subclip_pieces(
+        seg, take_spec, actual_take_start_tick, vid_dur, tickrate, extra_pre_sec=extra_pre_sec
+    )
+
+    grade = get_segment_color_grade(getattr(seg, "color_grade_id", "classic_vivid"), seg.kind)
+    flash_amp = float(getattr(seg, "impact_flash_boost", 0.13))
+
+    if resolution_mode == "game_stretched_1080p":
+        scale_vf = "scale=1920:1080:flags=lanczos,setsar=1:1"
+        out_w, out_h = 1920, 1080
+    else:
+        out_w = (in_w // 2) * 2
+        out_h = (in_h // 2) * 2
+        scale_vf = f"scale={out_w}:{out_h},setsar=1:1" if (out_w != in_w or out_h != in_h) else "setsar=1:1"
+
+    target_dir = (POST_DIR / "_subclip_cache") if shared_cache is not None else work_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    file_stem = f"sc_{ckey}" if shared_cache is not None else seg.seg_id
+
+    plaque_png: Path | None = None
+    if seg.kind == "MVP_SHOWCASE" and getattr(seg, "mvp_plaque_meta", None):
+        plaque_png = _render_mvp_rear_plaque_png(
+            target_dir / f"{file_stem}_plaque.png",
+            seg.mvp_plaque_meta,
+            out_w,
+            out_h,
+        )
+
+    mapped_impacts: list[float] = []
+    acc_dur_est = 0.0
+    vf_branches: list[str] = []
+    af_branches: list[str] = []
+
+    for p0, p1, spd, do_flash in pieces:
         for imp_a in impacts_abs:
             if p0 - 1e-3 <= imp_a <= p1 + 1e-3:
-                mapped_impacts.append(acc_dur + max(0.0, (imp_a - p0) / spd))
+                mapped_impacts.append(acc_dur_est + max(0.0, (imp_a - p0) / spd))
+        acc_dur_est += (p1 - p0) / spd
 
         flash_expr = ""
         if do_flash and primary_imp_abs is not None:
@@ -486,101 +645,112 @@ def _render_subclip(
             flash_expr = f",eq=brightness='{flash_amp:.3f}*exp(-14*max(0,t-{local_imp:.3f}))':eval=frame"
 
         if abs(spd - 1.0) < 1e-3 and capture_fps >= 100:
-            vf = (
+            vf_b = (
                 f"trim=start={p0:.4f}:end={p1:.4f},setpts=PTS-STARTPTS,"
                 f"tmix=frames=2:weights='1 1',fps={OUT_FPS},"
-                f"{scale_vf},{grade}{flash_expr},format=yuv420p"
+                f"{scale_vf},{grade}{flash_expr},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS"
             )
         elif abs(spd - 1.0) >= 1e-3 and capture_fps < 100:
-            # Smooth temporal frame-blending interpolation on camera motion while keeping AWP scope cuts crisp (scene=8.2)!
-            vf = (
+            vf_b = (
                 f"trim=start={p0:.4f}:end={p1:.4f},setpts=(PTS-STARTPTS)/{spd:.4f},"
                 f"framerate=fps={OUT_FPS}:interp_start=15:interp_end=240:scene=8.2,"
-                f"{scale_vf},{grade}{flash_expr},format=yuv420p"
+                f"{scale_vf},{grade}{flash_expr},fps={OUT_FPS},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS"
             )
         else:
-            vf = (
+            vf_b = (
                 f"trim=start={p0:.4f}:end={p1:.4f},setpts=(PTS-STARTPTS)/{spd:.4f},fps={OUT_FPS},"
-                f"{scale_vf},{grade}{flash_expr},format=yuv420p"
+                f"{scale_vf},{grade}{flash_expr},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS"
             )
+        vf_branches.append(vf_b)
 
-        out_d = (p1 - p0) / spd
-        if plaque_png is not None and idx == 0:
-            fo_st = max(0.55, out_d - 0.42)
-            fc = (
-                f"[0:v]{vf}[base];"
-                f"[1:v]format=rgba,"
-                f"fade=t=in:st=0.14:d=0.38:alpha=1,"
-                f"fade=t=out:st={fo_st:.3f}:d=0.32:alpha=1[ov];"
-                f"[base][ov]overlay=x='if(lt(t\\,0.48)\\,44*pow(1-t/0.48\\,2)\\,0)':y=0:shortest=1,"
-                f"format=yuv420p[vout]"
+        if abs(spd - 1.0) < 1e-3:
+            af_b = f"atrim=start={p0:.4f}:end={p1:.4f},asetpts=PTS-STARTPTS,aresample={SR},pan=stereo|c0=c0|c1=c1"
+        else:
+            af_b = (
+                f"atrim=start={p0:.4f}:end={p1:.4f},asetpts=PTS-STARTPTS,"
+                f"aresample={SR},asetrate={int(SR * spd)},aresample={SR},pan=stereo|c0=c0|c1=c1"
             )
-            _run_ffmpeg(
-                [
-                    FFMPEG, "-y",
-                    "-i", str(vid_path),
-                    "-loop", "1", "-t", f"{out_d + 0.50:.3f}", "-i", str(plaque_png),
-                    "-filter_complex", fc,
-                    "-map", "[vout]", "-an",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
-                    str(pv),
-                ],
-                desc=f"subclip_mvp_plaque {seg.seg_id}",
+        af_branches.append(af_b)
+
+    out_vid = target_dir / f"{file_stem}_v.mp4"
+    out_wav = target_dir / f"{file_stem}_a.wav"
+    has_wav = bool(wav_path and wav_path.exists())
+    k_pieces = len(pieces)
+
+    cmd = [FFMPEG, "-y", "-i", str(vid_path)]
+    fc_parts: list[str] = []
+
+    if k_pieces == 1:
+        if plaque_png is not None:
+            cmd.extend(["-loop", "1", "-t", f"{acc_dur_est + 0.50:.3f}", "-i", str(plaque_png)])
+            aud_idx = 2
+            fo_st = max(0.55, acc_dur_est - 0.42)
+            fc_parts.append(
+                f"[0:v]{vf_branches[0]}[base];"
+                f"[1:v]format=rgba,fade=t=in:st=0.14:d=0.38:alpha=1,fade=t=out:st={fo_st:.3f}:d=0.32:alpha=1[ov];"
+                f"[base][ov]overlay=x='if(lt(t\\,0.48)\\,44*pow(1-t/0.48\\,2)\\,0)':y=0:shortest=1,format=yuv420p[vout]"
             )
         else:
-            _run_ffmpeg(
-                [
-                    FFMPEG, "-y", "-i", str(vid_path),
-                    "-vf", vf, "-an",
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
-                    str(pv),
-                ],
-                desc=f"subclip {seg.seg_id}_{idx}",
-            )
-        part_vids.append(pv)
+            aud_idx = 1
+            fc_parts.append(f"[0:v]{vf_branches[0]}[vout]")
 
-        out_d = (p1 - p0) / spd
-        if wav_path and wav_path.exists():
-            if abs(spd - 1.0) < 1e-3:
-                af = f"atrim=start={p0:.4f}:end={p1:.4f},asetpts=PTS-STARTPTS,aresample={SR},pan=stereo|c0=c0|c1=c1"
-            else:
-                af = (
-                    f"atrim=start={p0:.4f}:end={p1:.4f},asetpts=PTS-STARTPTS,"
-                    f"aresample={SR},asetrate={int(SR * spd)},aresample={SR},pan=stereo|c0=c0|c1=c1"
-                )
-            _run_ffmpeg([FFMPEG, "-y", "-i", str(wav_path), "-af", af, "-c:a", "pcm_s16le", str(pa)], desc="audio trim")
-        else:
-            write_wav(pa, np.zeros((max(1, int(out_d * SR)), 2), dtype=np.float32))
-        part_wavs.append(pa)
-        acc_dur += probe_duration(pv)
-
-    out_vid = work_dir / f"{seg.seg_id}_v.mp4"
-    out_wav = work_dir / f"{seg.seg_id}_a.wav"
-    if len(part_vids) == 1:
-        shutil.move(str(part_vids[0]), str(out_vid))
-        shutil.move(str(part_wavs[0]), str(out_wav))
+        if has_wav:
+            cmd.extend(["-i", str(wav_path)])
+            fc_parts.append(f"[{aud_idx}:a]{af_branches[0]}[aout]")
     else:
-        vl = work_dir / f"{seg.seg_id}_vl.txt"
-        vl.write_text("\n".join(f"file '{p.as_posix()}'" for p in part_vids), encoding="utf-8")
-        _run_ffmpeg([FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", str(vl), "-c", "copy", str(out_vid)])
-        al = work_dir / f"{seg.seg_id}_al.txt"
-        al.write_text("\n".join(f"file '{p.as_posix()}'" for p in part_wavs), encoding="utf-8")
-        _run_ffmpeg([FFMPEG, "-y", "-f", "concat", "-safe", "0", "-i", str(al), "-c:a", "pcm_s16le", str(out_wav)])
+        aud_idx = 1
+        v_splits = "".join(f"[vs{i}]" for i in range(k_pieces))
+        fc_parts.append(f"[0:v]split={k_pieces}{v_splits}")
+        for i, vfb in enumerate(vf_branches):
+            fc_parts.append(f"[vs{i}]{vfb}[vp{i}]")
+        v_ins = "".join(f"[vp{i}]" for i in range(k_pieces))
+        fc_parts.append(f"{v_ins}concat=n={k_pieces}:v=1:a=0[vout]")
+
+        if has_wav:
+            cmd.extend(["-i", str(wav_path)])
+            a_splits = "".join(f"[as{i}]" for i in range(k_pieces))
+            fc_parts.append(f"[{aud_idx}:a]asplit={k_pieces}{a_splits}")
+            for i, afb in enumerate(af_branches):
+                fc_parts.append(f"[as{i}]{afb}[ap{i}]")
+            a_ins = "".join(f"[ap{i}]" for i in range(k_pieces))
+            fc_parts.append(f"{a_ins}concat=n={k_pieces}:v=0:a=1[aout]")
+
+    cmd.extend([
+        "-filter_complex", ";".join(fc_parts),
+        "-map", "[vout]",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "13", "-threads", "4",
+        str(out_vid),
+    ])
+    if has_wav:
+        cmd.extend(["-map", "[aout]", "-c:a", "pcm_s16le", str(out_wav)])
+
+    _run_ffmpeg(cmd, desc=f"fused_subclip {seg.seg_id}")
+
+    actual_dur = probe_duration(out_vid)
+    if not has_wav:
+        write_wav(out_wav, np.zeros((max(1, int(actual_dur * SR)), 2), dtype=np.float32))
 
     dedup_imp = []
     for mi in sorted(mapped_impacts):
         if not dedup_imp or abs(mi - dedup_imp[-1]) > 0.08:
             dedup_imp.append(mi)
 
-    return {
-        "spec": seg,
+    result_core = {
         "video": out_vid,
         "audio": out_wav,
         "width": out_w,
         "height": out_h,
-        "duration": probe_duration(out_vid),
+        "duration": actual_dur,
         "impacts_rel": dedup_imp,
     }
+    if shared_cache is not None:
+        if cache_lock is not None:
+            with cache_lock:
+                shared_cache[ckey] = result_core
+        else:
+            shared_cache[ckey] = result_core
+
+    return {**result_core, "spec": seg}
 
 
 _SEG_KIND_LABELS = {
@@ -609,6 +779,44 @@ _TRANS_LABELS = {
 }
 
 
+def _build_xfade_filter_expr(
+    clip_transitions: list[tuple[float, str, float]],
+    out_label: str = "vxf",
+) -> tuple[str, float]:
+    """
+    Constructs a single-pass unified FFmpeg `xfade` DAG across `M >= 2` video inputs `[0:v]..[M-1:v]`,
+    decoding each clip ONCE and eliminating O(M^2) intermediate cascade re-encodes.
+    `clip_transitions`: list of `(clip_duration_sec, transition_out_code, transition_out_dur_sec)`.
+    """
+    cur_lbl = "0:v"
+    cur_len = float(clip_transitions[0][0])
+    stages: list[str] = []
+    m = len(clip_transitions)
+
+    for k in range(1, m):
+        raw_trans = clip_transitions[k - 1][1] or "fade"
+        tdur = max(0.06, float(clip_transitions[k - 1][2]))
+        offset = max(0.05, cur_len - tdur)
+        dst = out_label if (k == m - 1) else f"vx{k}"
+
+        if raw_trans in ("whip_blur_left", "whip_blur_right"):
+            xf_name = "smoothleft" if raw_trans == "whip_blur_left" else "smoothright"
+            b0 = max(0.0, offset - 0.02)
+            b1 = offset + tdur + 0.02
+            stages.append(
+                f"[{cur_lbl}][{k}:v]xfade=transition={xf_name}:duration={tdur:.4f}:offset={offset:.4f},"
+                f"boxblur=luma_radius=12:luma_power=2:chroma_radius=6:chroma_power=1:enable='between(t,{b0:.3f},{b1:.3f})'"
+                f"[{dst}]"
+            )
+        else:
+            stages.append(f"[{cur_lbl}][{k}:v]xfade=transition={raw_trans}:duration={tdur:.4f}:offset={offset:.4f}[{dst}]")
+
+        cur_len = offset + float(clip_transitions[k][0])
+        cur_lbl = dst
+
+    return ";".join(stages), cur_len
+
+
 def compose_single_round(
     plan: RoundEditPlan,
     exact_start_ticks: dict[str, int],
@@ -622,8 +830,16 @@ def compose_single_round(
     sub_progress_cb: Callable[[float, str], None] | None = None,
     task_scope_label: str = "",
     cancel_event: threading.Event | None = None,
+    shared_subclip_cache: dict[str, dict] | None = None,
+    shared_probe_cache: dict[str, tuple[Path, Path | None, int, int, float]] | None = None,
 ) -> Path:
-    """Composes a single 3K/4K/5K round (or continuous multi-round master collection) into a 60fps MP4."""
+    """
+    Turbo Multi-Core + GPU Single-Pass Round/Master Composer:
+      1) Pre-probes unique takes & computes exact beat-snap lead extensions analytically (<0.2s)
+      2) Dispatches all subclip trims/slow-mo interpolations concurrently across CPU worker threads (with shared cache!)
+      3) Synthesizes beat-aligned master audio & ASS tactical HUD
+      4) Executes ALL `xfade` transitions + ASS HUD + fade-to-black + audio muxing in ONE single GPU-accelerated pass!
+    """
     hl = plan.highlight
     scope = f"{task_scope_label} · " if task_scope_label else ""
     r_work = POST_DIR / plan.highlight.highlight_id
@@ -644,9 +860,11 @@ def compose_single_round(
             if s.slowmo_window:
                 pw, qw, spd = s.slowmo_window
                 raw_d += (pw + qw) * (1.0 / spd - 1.0)
+            elif abs(float(getattr(s, "uniform_speed", 1.0)) - 1.0) > 0.03:
+                raw_d = raw_d / max(0.25, float(s.uniform_speed))
             if s.impact_ticks_from_take_start:
                 imp_rel_est = (s.impact_ticks_from_take_start[-1] - s.t_in_ticks_from_take_start) / hl.tickrate
-                w = 1.5 if s.kind == "PLAYER_FINALE" else (1.1 if s.kind == "PLAYER" else 0.7)
+                w = 1.5 if s.kind == "PLAYER_FINALE" else (1.1 if s.kind in ("PLAYER", "DUEL_3P") else 0.7)
                 est_impacts.append((est_t + max(0.05, imp_rel_est), w))
             est_t += raw_d - s.transition_dur
 
@@ -659,60 +877,99 @@ def compose_single_round(
         )
         rel_beats = custom_bgm_bundle["beats"] - bgm_offset
         if log_cb:
-            log_cb(f"  ♪ 已锁定外部 BGM 高能副歌起点 {bgm_offset:.2f}s，正在对齐爆头帧与鼓点...")
+            log_cb(f"  ♪ 已锁定外部 BGM 高能副歌起点 {bgm_offset:.2f}s，正在并发渲染分镜与鼓点对齐...")
 
-    rendered = []
-    t_cursor = 0.0
+    # 1) Pre-probe distinct take files (cached across split & merge!)
+    probe_map = shared_probe_cache if shared_probe_cache is not None else {}
+    unique_tnames = sorted({s.take_name for s in plan.segments if s.take_name not in probe_map})
+    if unique_tnames:
+        def _probe_one(tn: str):
+            vp, wp = find_take_media(tn)
+            iw, ih, vd = probe_video_info(vp)
+            return tn, (vp, wp, iw, ih, vd)
+
+        with ThreadPoolExecutor(max_workers=min(6, len(unique_tnames))) as p_pool:
+            for tn, info_tup in p_pool.map(_probe_one, unique_tnames):
+                probe_map[tn] = info_tup
+
+    # 2) Compute exact analytical beat-snap `extra_lead` for every segment up front so all subclips run in parallel!
     n_segs = max(1, len(plan.segments))
+    extra_leads: list[float] = [0.0] * len(plan.segments)
+    t_cursor_est = 0.0
     for idx, seg in enumerate(plan.segments):
-        if cancel_event and cancel_event.is_set():
-            raise InterruptedError("用户已取消剪辑合成。")
-        kind_cn = _SEG_KIND_LABELS.get(seg.kind, seg.kind)
-        if sub_progress_cb:
-            sub_progress_cb(
-                0.02 + 0.44 * (idx / n_segs),
-                f"{scope}正在裁切与慢放补帧分镜 [{idx + 1}/{n_segs}]: {kind_cn}",
-            )
         tspec = take_map[seg.take_name]
         act_start = exact_start_ticks.get(seg.take_name, tspec.start_tick)
+        _, _, _, _, vid_dur = probe_map[seg.take_name]
 
-        extra_lead = 0.0
+        lead = 0.0
         if len(rel_beats) > 0 and idx > 0 and seg.kind in ("PLAYER", "PLAYER_FINALE") and seg.impact_ticks_from_take_start:
             nom_imp = (seg.impact_ticks_from_take_start[-1] - seg.t_in_ticks_from_take_start) / hl.tickrate
             if seg.slowmo_window:
                 pw, _, spd = seg.slowmo_window
                 nom_imp = max(0.0, nom_imp - pw) + pw / spd
-            extra_lead = snap_impacts_to_beats_extra_lead(rel_beats, t_cursor + nom_imp, max_shift_sec=0.22)
+            lead = snap_impacts_to_beats_extra_lead(rel_beats, t_cursor_est + nom_imp, max_shift_sec=0.22)
+        extra_leads[idx] = lead
 
-        rc = _render_subclip(
+        _, _, _, _, est_pieces = _compute_subclip_pieces(seg, tspec, act_start, vid_dur, hl.tickrate, extra_pre_sec=lead)
+        est_seg_dur = sum((p1 - p0) / spd for p0, p1, spd, _ in est_pieces)
+        if idx < len(plan.segments) - 1:
+            t_cursor_est += est_seg_dur - seg.transition_dur
+
+    # 3) Multi-Core Parallel Subclip Rendering Pool (with zero-cost cache hits!)
+    max_workers = min(5, max(2, (os.cpu_count() or 8) // 3), n_segs)
+    if sub_progress_cb:
+        sub_progress_cb(0.03, f"{scope}正在 {max_workers} 路多核并发裁切与慢放补帧 (共 {n_segs} 段分镜)...")
+
+    rendered: list[dict | None] = [None] * len(plan.segments)
+    cache_lock = threading.Lock()
+    done_counter = 0
+
+    def _worker_subclip(idx_s: int):
+        if cancel_event and cancel_event.is_set():
+            raise InterruptedError("用户已取消剪辑合成。")
+        seg_s = plan.segments[idx_s]
+        tspec_s = take_map[seg_s.take_name]
+        act_st_s = exact_start_ticks.get(seg_s.take_name, tspec_s.start_tick)
+        rc_s = _render_subclip(
             r_work,
-            seg,
-            tspec,
-            act_start,
+            seg_s,
+            tspec_s,
+            act_st_s,
             hl.tickrate,
             capture_fps,
             resolution_mode=resolution_mode,
-            extra_pre_sec=extra_lead,
+            extra_pre_sec=extra_leads[idx_s],
+            media_info_override=probe_map[seg_s.take_name],
+            shared_cache=shared_subclip_cache,
+            cache_lock=cache_lock,
         )
-        rendered.append(rc)
-        if sub_progress_cb:
-            sub_progress_cb(
-                0.02 + 0.44 * ((idx + 1) / n_segs),
-                f"{scope}已完成分镜裁切 [{idx + 1}/{n_segs}]: {kind_cn}",
-            )
-        if idx < len(plan.segments) - 1:
-            t_cursor += rc["duration"] - seg.transition_dur
+        return idx_s, rc_s
 
-    play_w = rendered[0]["width"]
-    play_h = rendered[0]["height"]
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(_worker_subclip, i) for i in range(len(plan.segments))]
+        for fut in as_completed(futures):
+            if cancel_event and cancel_event.is_set():
+                raise InterruptedError("用户已取消剪辑合成。")
+            idx_done, rc_done = fut.result()
+            rendered[idx_done] = rc_done
+            done_counter += 1
+            if sub_progress_cb:
+                kind_cn = _SEG_KIND_LABELS.get(rc_done["spec"].kind, rc_done["spec"].kind)
+                sub_progress_cb(
+                    0.03 + 0.45 * (done_counter / n_segs),
+                    f"{scope}多核并发补帧已完成 [{done_counter}/{n_segs}]: {kind_cn}",
+                )
 
-    cur_vid = rendered[0]["video"]
-    cur_dur = rendered[0]["duration"]
+    rendered_clean: list[dict] = [r for r in rendered if r is not None]
+    play_w = rendered_clean[0]["width"]
+    play_h = rendered_clean[0]["height"]
+
+    # 4) Build exact Master Timeline from rendered subclip durations (BEFORE running xfade!)
     timeline = []
     t_cur = 0.0
-
-    for idx, rc in enumerate(rendered):
+    for idx, rc in enumerate(rendered_clean):
         seg: EditSegmentSpec = rc["spec"]
+        tdur = max(0.06, float(seg.transition_dur)) if (idx < len(rendered_clean) - 1 and seg.transition_dur > 0) else 0.0
         s_start = t_cur
         s_end = s_start + rc["duration"]
         timeline.append({
@@ -721,60 +978,14 @@ def compose_single_round(
             "start": s_start,
             "end": s_end,
             "impacts": [s_start + ir for ir in rc["impacts_rel"]],
-            "tdur_out": seg.transition_dur if idx < len(rendered) - 1 else 0.0,
+            "tdur_out": tdur,
         })
-        if idx < len(rendered) - 1:
-            t_cur = s_end - seg.transition_dur
-
-    n_cuts = max(1, len(rendered) - 1)
-    for idx in range(1, len(rendered)):
-        if cancel_event and cancel_event.is_set():
-            raise InterruptedError("用户已取消剪辑合成。")
-        prev_seg: EditSegmentSpec = rendered[idx - 1]["spec"]
-        raw_trans = prev_seg.transition_out or "fade"
-        trans_cn = _TRANS_LABELS.get(raw_trans, raw_trans)
-        if sub_progress_cb:
-            sub_progress_cb(
-                0.46 + 0.28 * ((idx - 1) / n_cuts),
-                f"{scope}正在合成转场衔接 [{idx}/{n_cuts}]: {trans_cn}",
-            )
-        tdur = max(0.06, prev_seg.transition_dur)
-        offset = max(0.05, cur_dur - tdur)
-        merged_v = r_work / f"chain_{idx:02d}.mp4"
-        if raw_trans in ("whip_blur_left", "whip_blur_right"):
-            xf_name = "smoothleft" if raw_trans == "whip_blur_left" else "smoothright"
-            b0 = max(0.0, offset - 0.02)
-            b1 = offset + tdur + 0.02
-            vf = (
-                f"[0:v][1:v]xfade=transition={xf_name}:duration={tdur:.4f}:offset={offset:.4f},"
-                f"boxblur=luma_radius=12:luma_power=2:chroma_radius=6:chroma_power=1:enable='between(t,{b0:.3f},{b1:.3f})',"
-                f"format=yuv420p[v]"
-            )
-        else:
-            vf = f"[0:v][1:v]xfade=transition={raw_trans}:duration={tdur:.4f}:offset={offset:.4f},format=yuv420p[v]"
-        _run_ffmpeg(
-            [
-                FFMPEG, "-y",
-                "-i", str(cur_vid),
-                "-i", str(rendered[idx]["video"]),
-                "-filter_complex", vf,
-                "-map", "[v]",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "14",
-                str(merged_v),
-            ],
-            desc=f"xfade {idx}",
-        )
-        cur_vid = merged_v
-        cur_dur = probe_duration(cur_vid)
-        if sub_progress_cb:
-            sub_progress_cb(
-                0.46 + 0.28 * (idx / n_cuts),
-                f"{scope}已完成转场衔接 [{idx}/{n_cuts}]: {trans_cn}",
-            )
+        if idx < len(rendered_clean) - 1:
+            t_cur = max(0.05, s_end - tdur)
 
     if sub_progress_cb:
-        sub_progress_cb(0.75, f"{scope}正在对齐音乐鼓点、合成音效与侧链闪避混音...")
-    total_dur = cur_dur
+        sub_progress_cb(0.50, f"{scope}正在对齐音乐鼓点、合成音效与侧链闪避混音...")
+    total_dur = timeline[-1]["end"]
     n_samples = int(math.ceil(total_dur * SR)) + SR // 4
     game_master = np.zeros((n_samples, 2), dtype=np.float32)
 
@@ -793,7 +1004,6 @@ def compose_single_round(
             flythrough_ranges.append((item["start"], item["end"]))
         elif seg.kind == "MVP_SHOWCASE":
             arr *= 0.46
-            # Add a deep heroic opening 808 sub-drop right as the rear-side MVP plaque locks in!
             impact_times.append((item["start"] + 0.22, 0.95))
             flythrough_ranges.append((item["start"], min(item["end"], item["start"] + 1.4)))
         elif seg.kind in ("CAM_GLOBAL_DROP", "CAM_GLOBAL_OVERVIEW"):
@@ -833,7 +1043,6 @@ def compose_single_round(
         st = item["start"] + 0.06
         en = item["end"] - 0.08
         if seg.kind == "MVP_SHOWCASE":
-            # Rear-side holographic plaque carries the primary ID/weapon/stats; add only a subtle top-left lens caption
             ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(200,220)}" + seg.pov_title})
         elif seg.kind in ("CAM_INTRO", "CAM_GLOBAL_DROP", "CAM_OTS_INTRO"):
             ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(180,150)}" + seg.pov_title})
@@ -902,7 +1111,6 @@ def compose_single_round(
                     "text": r"{\fad(220,180)}" + seg.hero_sub,
                 })
         elif seg.kind == "CAM_OUTRO":
-            # Fade subtitles out gently before the final fade-to-black closes the movie!
             sub_end = max(st + 0.6, item["end"] - 0.85)
             ass_events.append({"start": st, "end": sub_end, "style": "PovCam", "text": r"{\fad(180,350)}" + seg.pov_title})
             if seg.hero_title:
@@ -991,43 +1199,139 @@ def compose_single_round(
     master_wav = r_work / "master_mix.wav"
     write_wav(master_wav, master_audio)
 
-    if sub_progress_cb:
-        sub_progress_cb(0.79, f"{scope}正在渲染 ASS 战术 HUD 字幕图层...")
     ass_path = r_work / "hud.ass"
     write_ass_overlay(ass_path, ass_events, total_dur, play_w=play_w, play_h=play_h)
     ass_esc = ass_path.as_posix().replace(":", r"\:")
-    # Smoothly fade out to 100% pure black screen at the finale (holding 0.28s of pure #000000 black at tail!)
+
+    # 5) Unified Single-Pass `xfade` DAG + ASS HUD + Fade-to-Black + Hardware GPU H.264 Encode!
+    #    (For huge reels with > MAX_SINGLE_GRAPH_SEGS segments, pre-folds in bounded 14-clip chunks first.)
+    stage_clips: list[tuple[Path, float, str, float]] = [
+        (
+            rc["video"],
+            float(rc["duration"]),
+            (rc["spec"].transition_out or "fade"),
+            timeline[i]["tdur_out"],
+        )
+        for i, rc in enumerate(rendered_clean)
+    ]
+
+    if len(stage_clips) > MAX_SINGLE_GRAPH_SEGS:
+        chunk_sz = 14
+        folded_clips: list[tuple[Path, float, str, float]] = []
+        n_chunks = (len(stage_clips) + chunk_sz - 1) // chunk_sz
+        for c_idx in range(n_chunks):
+            grp = stage_clips[c_idx * chunk_sz : (c_idx + 1) * chunk_sz]
+            if len(grp) == 1:
+                folded_clips.append(grp[0])
+                continue
+            chunk_mp4 = r_work / f"xf_chunk_{c_idx:02d}.mp4"
+            c_ins: list[str] = []
+            for p_v, _, _, _ in grp:
+                c_ins.extend(["-i", str(p_v)])
+            c_expr, _ = _build_xfade_filter_expr([(d, tr_c, td_c) for _, d, tr_c, td_c in grp], out_label="vchunk")
+            _run_ffmpeg_with_progress(
+                [
+                    FFMPEG, "-y",
+                    *c_ins,
+                    "-filter_complex", f"{c_expr};[vchunk]format=yuv420p[vc]",
+                    "-map", "[vc]",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "13", "-threads", "0",
+                    str(chunk_mp4),
+                ],
+                total_dur_sec=sum(x[1] for x in grp),
+                progress_cb=(
+                    (lambda f, m, ci=c_idx: sub_progress_cb(0.54 + 0.16 * ((ci + f) / n_chunks), m))
+                    if sub_progress_cb
+                    else None
+                ),
+                task_label=f"{scope}正在高速预合并超长转场块 [{c_idx + 1}/{n_chunks}]",
+                cancel_event=cancel_event,
+                desc=f"xfade_chunk_{c_idx}",
+            )
+            folded_clips.append((chunk_mp4, probe_duration(chunk_mp4), grp[-1][2], grp[-1][3]))
+        stage_clips = folded_clips
+        final_prog_base = 0.70
+    else:
+        final_prog_base = 0.54
+
     fade_out_dur = 1.25
     black_hold_dur = 0.28
     fade_out_st = max(0.0, total_dur - fade_out_dur - black_hold_dur)
-    final_vf = (
+    post_tail_vf = (
         f"ass='{ass_esc}',"
         f"fade=t=in:st=0:d=0.42,"
         f"fade=t=out:st={fade_out_st:.3f}:d={fade_out_dur:.3f},"
         f"format=yuv420p"
     )
 
+    enc_id, enc_label, enc_args = detect_best_h264_encoder(output_crf)
+    if log_cb:
+        log_cb(f"  ⚡ 启动单图无损转场直出管线 ({len(rendered_clean)} 段分镜 · {enc_label}) ...")
+
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    _run_ffmpeg_with_progress(
-        [
-            FFMPEG, "-y",
-            "-i", str(cur_vid),
-            "-i", str(master_wav),
-            "-vf", final_vf,
-            "-map", "0:v:0",
-            "-map", "1:a:0",
-            "-c:v", "libx264", "-preset", "medium", "-crf", str(int(output_crf)), "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "320k", "-ar", str(SR),
-            "-movflags", "+faststart",
-            "-shortest",
-            str(out_mp4),
-        ],
-        total_dur_sec=total_dur,
-        progress_cb=(lambda f, m: sub_progress_cb(0.80 + 0.20 * f, m)) if sub_progress_cb else None,
-        task_label=f"{scope}正在压制高清成片 {out_mp4.name}",
-        cancel_event=cancel_event,
-        desc=f"encode {out_mp4.name}",
-    )
+
+    def _run_master_pass(video_codec_args: list[str], label_tag: str):
+        if len(stage_clips) == 1:
+            master_cmd = [
+                FFMPEG, "-y",
+                "-i", str(stage_clips[0][0]),
+                "-i", str(master_wav),
+                "-vf", post_tail_vf,
+                "-map", "0:v:0",
+                "-map", "1:a:0",
+                *video_codec_args,
+                "-c:a", "aac", "-b:a", "320k", "-ar", str(SR),
+                "-movflags", "+faststart",
+                "-shortest",
+                str(out_mp4),
+            ]
+        else:
+            m_ins: list[str] = []
+            for p_v, _, _, _ in stage_clips:
+                m_ins.extend(["-i", str(p_v)])
+            m_ins.extend(["-i", str(master_wav)])
+            aud_in_idx = len(stage_clips)
+            xf_expr, _ = _build_xfade_filter_expr(
+                [(d, tr_c, td_c) for _, d, tr_c, td_c in stage_clips],
+                out_label="vxf",
+            )
+            full_fc = f"{xf_expr};[vxf]{post_tail_vf}[vfinal]"
+            master_cmd = [
+                FFMPEG, "-y",
+                *m_ins,
+                "-filter_complex", full_fc,
+                "-map", "[vfinal]",
+                "-map", f"{aud_in_idx}:a:0",
+                *video_codec_args,
+                "-c:a", "aac", "-b:a", "320k", "-ar", str(SR),
+                "-movflags", "+faststart",
+                "-shortest",
+                str(out_mp4),
+            ]
+
+        _run_ffmpeg_with_progress(
+            master_cmd,
+            total_dur_sec=total_dur,
+            progress_cb=(
+                (lambda f, m: sub_progress_cb(final_prog_base + (1.0 - final_prog_base) * f, m))
+                if sub_progress_cb
+                else None
+            ),
+            task_label=f"{scope}单图转场+字幕直出 ({label_tag}) {out_mp4.name}",
+            cancel_event=cancel_event,
+            desc=f"master_encode {out_mp4.name}",
+        )
+
+    try:
+        _run_master_pass(enc_args, enc_label)
+    except RuntimeError:
+        if enc_id == "libx264":
+            raise
+        if log_cb:
+            log_cb("  [提示] 显卡硬编驱动繁忙，已自动无缝切换至多核 CPU x264 完成压制...")
+        cpu_fallback = ["-c:v", "libx264", "-preset", "faster", "-crf", str(int(output_crf)), "-threads", "0", "-pix_fmt", "yuv420p"]
+        _run_master_pass(cpu_fallback, "多核 CPU x264")
+
     return out_mp4
 
 
@@ -1206,10 +1510,21 @@ def compose_export_pipeline(
     n_plans = len(plans)
     bridges = inter_bridges or []
 
+    # Shared subclip & media-probe caches avoid re-rendering identical slow-mo clips across `split` and `merge`!
+    shared_subclip_cache: dict[str, dict] = {}
+    shared_probe_cache: dict[str, tuple[Path, Path | None, int, int, float]] = {}
+    subclip_cache_dir = POST_DIR / "_subclip_cache"
+    if subclip_cache_dir.exists():
+        shutil.rmtree(subclip_cache_dir, ignore_errors=True)
+
+    _, enc_label, _ = detect_best_h264_encoder(output_crf)
+    if log_cb:
+        log_cb(f"⚡ 后期硬件加速管线就绪: {enc_label} + 多核并发补帧 + 单图无损转场直出")
+
     need_split_files = (export_mode in ("split", "both")) or (n_plans == 1)
     need_merged_collection = (export_mode in ("merge", "both")) and (n_plans > 1)
 
-    split_span = 0.52 if (need_split_files and need_merged_collection) else (0.98 if need_split_files else 0.0)
+    split_span = 0.56 if (need_split_files and need_merged_collection) else (0.98 if need_split_files else 0.0)
     merge_base = split_span
     merge_span = 0.98 - merge_base
 
@@ -1217,7 +1532,7 @@ def compose_export_pipeline(
         for idx, plan in enumerate(plans):
             hl = plan.highlight
             if log_cb:
-                log_cb(f"[{idx + 1}/{n_plans}] 正在剪辑独立分片: 第 {hl.round_num} 回合 · {hl.player_name} ({hl.badge_title}) ...")
+                log_cb(f"[{idx + 1}/{n_plans}] 正在极速合成独立分片: 第 {hl.round_num} 回合 · {hl.player_name} ({hl.badge_title}) ...")
             r_start = (idx / max(1, n_plans)) * split_span
             r_width = (1.0 / max(1, n_plans)) * split_span
             scope_lbl = f"独立分片 [{idx + 1}/{n_plans} · R{hl.round_num} {hl.kill_count}K]"
@@ -1242,6 +1557,8 @@ def compose_export_pipeline(
                 ),
                 task_scope_label=scope_lbl,
                 cancel_event=cancel_event,
+                shared_subclip_cache=shared_subclip_cache,
+                shared_probe_cache=shared_probe_cache,
             )
             per_round_files.append(out_f)
         final_outputs.extend(per_round_files)
@@ -1255,7 +1572,7 @@ def compose_export_pipeline(
 
         if bridges:
             if log_cb:
-                log_cb(f"正在合成跨多杀「3D移步换境」一镜连贯总集锦 ({len(bridges)} 段跨场景穿梭): {merged_name} ...")
+                log_cb(f"正在极速合成跨多杀「3D移步换境」一镜连贯总集锦 ({len(bridges)} 段跨场景穿梭，自动复用已渲染分镜缓存): {merged_name} ...")
             master_plan = _build_master_collection_plan(plans, bridges)
             merge_scope = f"合并总集锦 [共{n_plans}段+{len(bridges)}段移步换境]"
             compose_single_round(
@@ -1275,6 +1592,8 @@ def compose_export_pipeline(
                 ),
                 task_scope_label=merge_scope,
                 cancel_event=cancel_event,
+                shared_subclip_cache=shared_subclip_cache,
+                shared_probe_cache=shared_probe_cache,
             )
         else:
             if not per_round_files:
@@ -1302,6 +1621,8 @@ def compose_export_pipeline(
                             ),
                             task_scope_label=f"合集分片预处理 [{idx + 1}/{n_plans} · R{hl.round_num}]",
                             cancel_event=cancel_event,
+                            shared_subclip_cache=shared_subclip_cache,
+                            shared_probe_cache=shared_probe_cache,
                         )
                     )
                 concat_base = merge_base + pre_span

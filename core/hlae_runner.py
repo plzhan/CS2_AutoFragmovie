@@ -70,19 +70,44 @@ def generate_director_js(
         has_in_bridge = (idx > 0) and (plan.highlight.highlight_id in bridge_map)
         is_last_plan = idx == (len(plans) - 1)
         is_top_mvp_plan = plan.highlight.highlight_id == top_mvp_hl_id
-        if has_in_bridge:
-            br = bridge_map[plan.highlight.highlight_id]
-            _append_take(plan.highlight.player_steamid, br.take)
         owner_sid = plan.highlight.player_steamid
+
+        round_filtered = []
         for t in plan.takes:
-            # In merge-only mode, skip redundant standalone cam_intro on rounds 2..N (replaced by single-take CAM_BRIDGE_ORBIT),
-            # keep only the #1 Match MVP's CAM_MVP_SHOWCASE (hoisted to collection opening), and skip intermediate cam_outro!
             if merge_only and has_in_bridge and t.mode in intro_cam_modes:
                 continue
             if merge_only and (not is_top_mvp_plan) and t.mode == "CAM_MVP_SHOWCASE":
                 continue
             if merge_only and (not is_last_plan) and t.mode == "CAM_OUTRO_PULLBACK":
                 continue
+            round_filtered.append(t)
+
+        # Two-Sweep Per-Round Chronological Ordering (minimizes backward demo_gototick rewinds while
+        # preserving unbroken top-right killfeed accumulation across protagonist POV_c1..cN -> cam_outro!):
+        #   Sweep A: pre-combat intro/bridge/MVP cameras -> protagonist POV chain -> cam_outro
+        #   Sweep B: enemy POV / duel 3P / mid-global / clutch cutaways sorted strictly ascending by start_tick!
+        sweep_a_intros = []
+        if has_in_bridge:
+            sweep_a_intros.append(bridge_map[plan.highlight.highlight_id].take)
+        sweep_a_hero = []
+        sweep_a_outro = []
+        sweep_b_cutaways = []
+
+        for t in round_filtered:
+            if t.mode in ("CAM_MVP_SHOWCASE", "CAM_TRAIL", "CAM_GLOBAL_DROP", "CAM_OTS_TRACK") or t.take_name.endswith("_global_est"):
+                sweep_a_intros.append(t)
+            elif t.mode == "POV" and t.steam_id == owner_sid:
+                sweep_a_hero.append(t)
+            elif t.mode == "CAM_OUTRO_PULLBACK":
+                sweep_a_outro.append(t)
+            else:
+                sweep_b_cutaways.append(t)
+
+        sweep_a_intros.sort(key=lambda x: (x.start_tick, x.end_tick))
+        sweep_a_hero.sort(key=lambda x: (x.start_tick, x.end_tick))
+        sweep_b_cutaways.sort(key=lambda x: (x.start_tick, x.end_tick))
+
+        for t in (sweep_a_intros + sweep_a_hero + sweep_a_outro + sweep_b_cutaways):
             _append_take(owner_sid, t)
 
     takes_json = json.dumps(js_takes, ensure_ascii=False, indent=2)
@@ -277,7 +302,7 @@ def generate_director_js(
         if (take.steamId !== take.ownerSteamId && currentTick >= take.killTick - 4) {{
             return;
         }}
-        if (frameCounter - lastSpecCmdFrame < 14) return;
+        if (frameCounter - lastSpecCmdFrame < 7) return;
         const target = findPlayerController(take.steamId, take.playerName);
         if (!target) return;
 
@@ -300,7 +325,7 @@ def generate_director_js(
     }}
 
     function ensureRoamingMode(take) {{
-        if (frameCounter - lastSpecCmdFrame < 14) return;
+        if (frameCounter - lastSpecCmdFrame < 7) return;
         const obs = getLocalObserverState();
         const owner = findPlayerController(take.ownerSteamId, take.playerName);
         if (!obs || (obs.obsMode === 2 && (!owner || obs.targetCtrlIndex === owner.index))) {{
@@ -1114,7 +1139,7 @@ def generate_director_js(
 
         if (phase === "QUIT") {{
             cooldownFrames++;
-            if (cooldownFrames === 60) {{
+            if (cooldownFrames === 18) {{
                 log("ALL_TAKES_COMPLETE! Quitting CS2...");
                 mirv.exec("quit");
             }}
@@ -1174,38 +1199,52 @@ def generate_director_js(
 
             mirv.exec(`mirv_streams record take "${{take.name}}"`);
 
-            if (take.gotoTick !== null) {{
-                mirv.exec("demo_timescale 1");
-                mirv.exec(`demo_gototick ${{take.gotoTick}}`);
-                if (mirv.isDemoPaused()) mirv.exec("demo_resume");
-                seekIssuedFrame = frameCounter;
-                phase = "SEEKING";
-            }} else {{
-                if (tick < take.startTick - 110) {{
-                    mirv.exec("demo_timescale 5");
+            const gapAhead = take.startTick - tick;
+            // Smart Forward Glide: if next take is 36..4200 ticks ahead on the current timeline,
+            // fast-forward directly instead of triggering an expensive backward keyframe `demo_gototick` reload!
+            if (gapAhead >= 36 && gapAhead <= 4200) {{
+                if (gapAhead > 54) {{
+                    const ffSpeed = (gapAhead > 640) ? 7 : 5;
+                    mirv.exec(`demo_timescale ${{ffSpeed}}`);
+                    if (mirv.isDemoPaused()) mirv.exec("demo_resume");
                     phase = "FASTFORWARD";
                 }} else {{
                     mirv.exec("demo_timescale 1");
+                    if (mirv.isDemoPaused()) mirv.exec("demo_resume");
                     phase = "PREROLL";
                 }}
+            }} else {{
+                const seekTarget = (take.gotoTick !== null) ? take.gotoTick : Math.max(32, take.startTick - 68);
+                take._effectiveGoto = seekTarget;
+                mirv.exec("demo_timescale 1");
+                mirv.exec(`demo_gototick ${{seekTarget}}`);
+                if (mirv.isDemoPaused()) mirv.exec("demo_resume");
+                seekIssuedFrame = frameCounter;
+                phase = "SEEKING";
             }}
             return;
         }}
 
         if (phase === "SEEKING") {{
             if (mirv.isDemoPaused()) mirv.exec("demo_resume");
-            if (frameCounter - seekIssuedFrame > 15 && tick >= take.gotoTick - 32 && tick < take.startTick - 12) {{
+            const targetGoto = (take._effectiveGoto !== undefined) ? take._effectiveGoto : (take.gotoTick || 32);
+            if (frameCounter - seekIssuedFrame > 10 && tick >= targetGoto - 32 && tick < take.startTick - 8) {{
                 trail = [];
                 camState = null;
-                mirv.exec("demo_timescale 1");
                 hideDemoAndPerfPanoramaPanels();
                 enforceCleanCvarsEveryFrame();
                 if (take.clearDeathmsg) mirv.exec("mirv_deathmsg clear");
-                phase = "PREROLL";
+                if (take.startTick - tick > 52) {{
+                    mirv.exec("demo_timescale 4");
+                    phase = "FASTFORWARD";
+                }} else {{
+                    mirv.exec("demo_timescale 1");
+                    phase = "PREROLL";
+                }}
                 return;
             }}
-            if (frameCounter - seekIssuedFrame > 480) {{
-                mirv.exec(`demo_gototick ${{take.gotoTick}}`);
+            if (frameCounter - seekIssuedFrame > 420) {{
+                mirv.exec(`demo_gototick ${{targetGoto}}`);
                 seekIssuedFrame = frameCounter;
             }}
             return;
@@ -1213,7 +1252,8 @@ def generate_director_js(
 
         if (phase === "FASTFORWARD") {{
             if (take.mode === "POV") ensurePovLock(take, tick);
-            if (tick >= take.startTick - 96) {{
+            else ensureRoamingMode(take);
+            if (tick >= take.startTick - 40) {{
                 mirv.exec("demo_timescale 1");
                 phase = "PREROLL";
             }}
@@ -1248,7 +1288,7 @@ def generate_director_js(
 
         if (phase === "COOLDOWN") {{
             cooldownFrames++;
-            if (cooldownFrames >= 24) {{
+            if (cooldownFrames >= 8) {{
                 takeIndex++;
                 phase = "SETUP_TAKE";
             }}
@@ -1508,7 +1548,7 @@ def run_hlae_batch_capture(
                 subprocess.run(["taskkill", "/F", "/IM", "cs2.exe"], capture_output=True, **hidden_subprocess_kwargs())
                 raise TimeoutError(f"CS2 录制超时（>{timeout_sec}s），已自动保护退出。")
 
-            time.sleep(0.8)
+            time.sleep(0.35)
 
         return exact_start_ticks
 
