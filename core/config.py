@@ -58,6 +58,7 @@ def enforce_workspace_temp():
     os.environ["TEMP"] = tmp_str
     os.environ["TMP"] = tmp_str
     os.environ["TMPDIR"] = tmp_str
+    os.environ.setdefault("POLARS_SKIP_CPU_CHECK", "1")
     tempfile.tempdir = tmp_str
 
 

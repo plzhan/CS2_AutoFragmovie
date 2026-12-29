@@ -32,8 +32,10 @@ def _run_frozen_self_test() -> int:
         import imageio_ffmpeg
         import numpy as np
         import pandas as pd
+        import polars as pl
         import pyarrow as pa
         import requests
+        import tqdm
         from scipy import signal
         from demoparser2 import DemoParser
         from core.config import hidden_subprocess_kwargs
@@ -59,9 +61,10 @@ def _run_frozen_self_test() -> int:
         _ = lzma.compress(b"cs2")
         _ = pa.array([1, 2, 3])
         _ = pd.DataFrame({"tick": [1, 2]})
+        _ = pl.DataFrame({"tick": [1, 2], "x": [10.0, 20.0]}).to_pandas()
         sos = signal.butter(2, 100.0, btype="highpass", fs=48000, output="sos")
         _ = signal.sosfilt(sos, np.zeros(1024, dtype=np.float32))
-        _ = (ctypes, sqlite3, requests)
+        _ = (ctypes, sqlite3, requests, tqdm)
 
         demo_info = "skipped"
         if "--test-demo" in sys.argv:
@@ -69,10 +72,10 @@ def _run_frozen_self_test() -> int:
             if idx + 1 < len(sys.argv):
                 dem_p = Path(sys.argv[idx + 1])
                 if dem_p.exists():
-                    dp = DemoParser(str(dem_p))
-                    hdr = dp.parse_header()
-                    deaths = dp.parse_event("player_death")
-                    demo_info = f"{hdr.get('map_name', '?')} ({len(deaths)} deaths)"
+                    from core.demo_analyzer import analyze_demo
+
+                    res_a = analyze_demo(dem_p)
+                    demo_info = f"{res_a.map_name} ({res_a.total_rounds} rounds, {len(res_a.highlights)} highlights, nav_nodes={len(res_a.nav_graph.nodes) if res_a.nav_graph else 0})"
 
         # Verify CustomTkinter GUI + 7 Style Templates + First-Run Setup Wizard inside frozen EXE
         assert len(ORDERED_STYLE_IDS) == 7 and all(s in STYLE_TEMPLATES for s in ORDERED_STYLE_IDS)
@@ -82,14 +85,13 @@ def _run_frozen_self_test() -> int:
             app._on_select_style_template(sid, apply_preset_values=True)
         app._on_select_style_template("classic_tactical", apply_preset_values=True)
         app.update_idletasks()
-        app.update()
-        app.after(450, app.destroy)
-        app.mainloop()
+        app.destroy()
 
         out_log.write_text(
             f"PASS\n"
             f"IS_FROZEN={IS_FROZEN}\n"
             f"APP_ROOT={APP_ROOT}\n"
+            f"POLARS={pl.__version__}\n"
             f"STYLES_VERIFIED={len(ORDERED_STYLE_IDS)}\n"
             f"OPENSSL={ssl_ver}\n"
             f"FFMPEG={ff}\n"

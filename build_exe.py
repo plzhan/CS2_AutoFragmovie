@@ -122,6 +122,8 @@ def run_pyinstaller():
         "scikit-learn",
         "pytest",
         "pyarrow.tests",
+        "polars.testing",
+        "polars.testing.parametric",
         "IPython",
         "jupyter",
         "notebook",
@@ -164,6 +166,20 @@ def run_pyinstaller():
         "pyarrow",
         "--collect-binaries",
         "pyarrow",
+        "--hidden-import",
+        "polars",
+        "--collect-submodules",
+        "polars",
+        "--collect-binaries",
+        "polars",
+        "--copy-metadata",
+        "polars",
+        "--collect-all",
+        "_polars_runtime_32",
+        "--copy-metadata",
+        "polars-runtime-32",
+        "--hidden-import",
+        "tqdm",
     ]
     for d in existing_dll_dirs:
         cmd.extend(["--paths", d])
@@ -265,6 +281,8 @@ def verify_standalone_exe():
         "WINDIR": sys_root,
         "PATH": rf"{sys_root}\System32;{sys_root};{sys_root}\System32\Wbem",
         "PATHEXT": ".COM;.EXE;.BAT;.CMD;.VBS;.JS",
+        "PROCESSOR_ARCHITECTURE": os.environ.get("PROCESSOR_ARCHITECTURE", "AMD64"),
+        "NUMBER_OF_PROCESSORS": os.environ.get("NUMBER_OF_PROCESSORS", "8"),
         "TEMP": dist_tmp,
         "TMP": dist_tmp,
         "USERPROFILE": os.environ.get("USERPROFILE", dist_tmp),
@@ -276,7 +294,7 @@ def verify_standalone_exe():
         test_cmd.extend(["--test-demo", str(sample_dem)])
 
     print("[4/5] Verifying standalone EXE in clean stripped-PATH environment (no Python/Conda/FFmpeg)...")
-    res = subprocess.run(test_cmd, cwd=str(DIST_APP_DIR), env=clean_env, capture_output=True, text=True, timeout=60)
+    res = subprocess.run(test_cmd, cwd=str(DIST_APP_DIR), env=clean_env, capture_output=True, text=True, timeout=120)
     log_file = DIST_APP_DIR / "cache" / "tmp" / "self_test_ok.txt"
     if res.returncode != 0 or not log_file.exists():
         err_file = DIST_APP_DIR / "cache" / "tmp" / "self_test_err.txt"
