@@ -595,12 +595,22 @@ def generate_director_js(
                 }}
                 const u = advanceSmoothProgress(camState, stTick, etTick);
                 const s = smoothstep5(u);
-                const desX = p0[0] + (p1[0] - p0[0]) * s;
-                const desY = p0[1] + (p1[1] - p0[1]) * s;
-                const desZ = p0[2] + (p1[2] - p0[2]) * s;
-                const lx = cur ? (0.68 * fLook[0] + 0.32 * cur.x) : fLook[0];
-                const ly = cur ? (0.68 * fLook[1] + 0.32 * cur.y) : fLook[1];
-                const lz = cur ? (0.68 * fLook[2] + 0.32 * (cur.z - 12.0)) : fLook[2];
+                let desX = p0[0] + (p1[0] - p0[0]) * s;
+                let desY = p0[1] + (p1[1] - p0[1]) * s;
+                let desZ = p0[2] + (p1[2] - p0[2]) * s;
+                if (cur && gc.is_open_sky === false) {{
+                    // In indoor hallways with pillars, tether ceiling-safe camera gently behind live player so subject stays in sight!
+                    const yr = (cur.yaw * Math.PI) / 180.0;
+                    const inX = cur.x - 88.0 * Math.cos(yr);
+                    const inY = cur.y - 88.0 * Math.sin(yr);
+                    const inZ = cur.z + 30.0;
+                    desX = 0.42 * desX + 0.58 * inX;
+                    desY = 0.42 * desY + 0.58 * inY;
+                    desZ = 0.42 * desZ + 0.58 * inZ;
+                }}
+                const lx = cur ? (0.55 * fLook[0] + 0.45 * cur.x) : fLook[0];
+                const ly = cur ? (0.55 * fLook[1] + 0.45 * cur.y) : fLook[1];
+                const lz = cur ? (0.55 * fLook[2] + 0.45 * (cur.z - 12.0)) : fLook[2];
                 const look = calcLookAngles(desX, desY, desZ, lx, ly, lz);
                 if (!camState.initedCam) {{
                     camState.cx = desX; camState.cy = desY; camState.cz = desZ;

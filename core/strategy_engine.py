@@ -125,6 +125,15 @@ WEAPON_CN = {
     "p90": "P90",
     "aug": "AUG",
     "sg556": "SG553",
+    "mag7": "MAG-7警喷",
+    "xm1014": "XM1014连喷",
+    "nova": "NOVA新星",
+    "sawedoff": "截短霰弹枪",
+    "negev": "内格夫",
+    "m249": "M249",
+    "hegrenade": "高爆手雷",
+    "inferno": "燃烧弹",
+    "molotov": "燃烧瓶",
 }
 
 DEFAULT_INTERNAL_TRANSITION_POOL: list[tuple[str, float, str, float]] = [
@@ -161,12 +170,16 @@ def _pick_random_internal_transition(
 
 def fmt_weapon(w: str) -> str:
     wl = str(w).lower().strip()
+    if wl.startswith("weapon_"):
+        wl = wl[7:]
     if wl in WEAPON_CN:
         return WEAPON_CN[wl]
-    for k, cn in WEAPON_CN.items():
-        if wl.startswith(k + "_"):
+    # Handle platform custom skin prefixes/suffixes (e.g. '5e_2023pass3_ak47', 'm4a1_silencer_skin')
+    for k in sorted(WEAPON_CN.keys(), key=len, reverse=True):
+        cn = WEAPON_CN[k]
+        if wl == k or wl.startswith(k + "_") or wl.endswith("_" + k) or (f"_{k}_" in wl):
             return cn
-    base = wl.split("_", 1)[0]
+    base = wl.split("_")[-1] if wl.startswith("5e_") else wl.split("_", 1)[0]
     if base in WEAPON_CN:
         return WEAPON_CN[base]
     return wl.upper()
@@ -850,7 +863,7 @@ def build_round_edit_plan(
                 has_special = (k["kill_index"] in kill_idx_to_enemy_take) or (k["kill_index"] in kill_idx_to_duel_take)
                 if dt >= dcfg.sub_cut_gap_sec and has_special:
                     sub_groups.append([k])
-                elif (k["kill_index"] in kill_idx_to_duel_take) and dt >= 1.15:
+                elif (k["kill_index"] in kill_idx_to_duel_take) and dt >= 0.72:
                     sub_groups.append([k])
                 else:
                     sub_groups[-1].append(k)
@@ -1125,7 +1138,11 @@ def build_round_edit_plan(
             )
         )
 
-    all_takes = player_takes + duel_takes + enemy_takes + cam_takes
+    used_take_names = {s.take_name for s in segments}
+    all_takes = [
+        t for t in (player_takes + duel_takes + enemy_takes + cam_takes)
+        if t.take_name in used_take_names
+    ]
     return RoundEditPlan(
         highlight=hl,
         takes=all_takes,

@@ -504,13 +504,13 @@ class MapWalkedNavGraph:
         attacker_eye: tuple[float, float, float],
         victim_eye: tuple[float, float, float],
         thrusmoke: bool = False,
+        callout: str = "",
     ) -> dict:
         """
         Pure-geometry solver for Third-Person Dual-Framing Duel Camera ('CAM_DUEL_3P'):
-        - Places camera behind-and-laterally-offset from Attacker's open shoulder at `eye_z + 22u` (`feet_z + 86u`,
-          guaranteed below all 128u CS2 indoor doorways/ceilings)
-        - Verifies walked-hull clearance and ensures clear non-occluded angular separation (8..32 deg) so BOTH
-          Attacker firing in foreground and Victim dropping downrange appear inside one cinematic frame.
+        - Places camera behind-and-laterally-offset from Attacker's open shoulder
+        - Adapts vertical lift to local stair/floor height and tight window openings ('狗洞'/'管道'),
+          requiring full 3-point walked-hull continuity (camera, midpoint, forward lane) so walls are never crossed.
         """
         ax, ay, az = attacker_eye
         vx, vy, vz = victim_eye
@@ -523,12 +523,15 @@ class MapWalkedNavGraph:
         # Right-shoulder perpendicular vector in Source 2 XY (+X East, +Y North)
         rx, ry = uy, -ux
         iz_base = int(round(az / self.CELL_Z))
+        tight_aperture = any(kw in (callout or "") for kw in ("狗洞", "管道", "窗口"))
 
         best_cand: dict | None = None
         best_score = -1.0
 
-        for shoulder_sign in (1, -1):  # +1 = right-shoulder (hero left, enemy center-right); -1 = left-shoulder
-            for d_back, d_side in ((92.0, 44.0), (76.0, 38.0), (60.0, 31.0), (46.0, 24.0)):
+        tiers = ((68.0, 32.0), (54.0, 26.0), (44.0, 22.0)) if tight_aperture else ((92.0, 44.0), (76.0, 38.0), (60.0, 31.0), (46.0, 24.0))
+
+        for shoulder_sign in (1, -1):
+            for d_back, d_side in tiers:
                 cam_x = ax - ux * d_back + shoulder_sign * rx * d_side
                 cam_y = ay - uy * d_back + shoulder_sign * ry * d_side
                 mid_x = 0.5 * (ax + cam_x)
@@ -537,13 +540,23 @@ class MapWalkedNavGraph:
                 fwd_y = cam_y + uy * min(72.0, 0.45 * dist_xy)
 
                 ok_pts = 0
-                for px_t, py_t in ((cam_x, cam_y), (mid_x, mid_y), (fwd_x, fwd_y)):
+                cam_cell_z = az
+                for p_idx, (px_t, py_t) in enumerate(((cam_x, cam_y), (mid_x, mid_y), (fwd_x, fwd_y))):
                     ix = int(round(px_t / self.CELL_XY))
                     iy = int(round(py_t / self.CELL_XY))
-                    if any((ix, iy, iz_base + dz) in self.nodes for dz in (-1, 0, 1)):
+                    matched_z = None
+                    for dz in (0, -1, 1):
+                        nd = self.nodes.get((ix, iy, iz_base + dz))
+                        if nd is not None:
+                            matched_z = nd[2]
+                            break
+                    if matched_z is not None:
                         ok_pts += 1
+                        if p_idx == 0:
+                            cam_cell_z = matched_z
 
-                if ok_pts < 2 and len(self.nodes) > 20:
+                # Require full 3-point walked continuity on real maps so camera never crosses a solid wall behind player!
+                if ok_pts < 3 and len(self.nodes) > 20:
                     continue
 
                 ang_hero = math.degrees(math.atan2(ay - cam_y, ax - cam_x))
@@ -552,10 +565,15 @@ class MapWalkedNavGraph:
                 if sep_deg < 6.0 or sep_deg > 38.0:
                     continue
 
+                # Adapt lift_z to local floor/stair slope & tight window lintels
+                slope_dz = max(-10.0, min(22.0, cam_cell_z - az))
+                lift_z = round((9.0 if tight_aperture else 20.0) + max(0.0, slope_dz * 0.65), 1)
+
                 dist_bonus = 35.0 if 300.0 <= dist_xy <= 1250.0 else 15.0
                 sep_bonus = 28.0 - abs(sep_deg - 18.0)
+                aperture_pen = -22.0 if tight_aperture else 0.0
                 clearance_bonus = ok_pts * 26.0 + d_back * 0.45 + (6.0 if shoulder_sign == 1 else 0.0)
-                sc = clearance_bonus + dist_bonus + sep_bonus
+                sc = clearance_bonus + dist_bonus + sep_bonus + aperture_pen
                 if sc > best_score:
                     best_score = sc
                     best_cand = {
@@ -564,14 +582,12 @@ class MapWalkedNavGraph:
                         "shoulder_sign": shoulder_sign,
                         "d_back": round(d_back, 1),
                         "d_side": round(d_side, 1),
-                        "lift_z": 22.0,
+                        "lift_z": lift_z,
                         "sep_deg": round(sep_deg, 1),
                         "duel_dist_u": round(dist_xy, 1),
                         "fov": 80.0,
                     }
-                    # Once full clearance tier succeeds for this shoulder, no need to test tighter fallback tiers
-                    if ok_pts == 3:
-                        break
+                    break
 
         if best_cand is None:
             return {"qualifies": False, "score": 0.0}
@@ -933,7 +949,12 @@ def _build_map_nav_and_highlight_openings(
         for idx_k, k in enumerate(hl.kills):
             a_eye = (k["attacker_pos"][0], k["attacker_pos"][1], k["attacker_pos"][2] + 64.0)
             v_eye = (k["victim_pos"][0], k["victim_pos"][1], k["victim_pos"][2] + 64.0)
-            duel_cfg = nav.compute_safe_duel_3p_camera(a_eye, v_eye, thrusmoke=bool(k.get("thrusmoke", False)))
+            duel_cfg = nav.compute_safe_duel_3p_camera(
+                a_eye,
+                v_eye,
+                thrusmoke=bool(k.get("thrusmoke", False)),
+                callout=str(k.get("callout", "") or ""),
+            )
             if duel_cfg.get("qualifies"):
                 # Enrich score with gameplay excitement bonuses (headshot / pre-damaged duel / climax kill)
                 bonus = (18.0 if k.get("headshot") else 0.0) + (16.0 if k.get("victim_pre_damaged_attacker") else 0.0)
