@@ -40,6 +40,8 @@ class PlayerSummary:
     k4_count: int = 0
     k5_count: int = 0
     preaim_entry_count: int = 0
+    detected_rank_text: str = ""
+    detected_rank_tier: str = ""
 
     @property
     def display_name(self) -> str:
@@ -89,6 +91,8 @@ class MultiKillHighlight:
     is_entry_clear: bool = False
     is_opening_pick: bool = False
     is_onetap: bool = False
+    player_auto_rank: str = ""
+    player_auto_rank_tier: str = ""
     opening_tick: int = 0
     opening_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
     opening_angles: tuple[float, float] = (0.0, 0.0)
@@ -1309,6 +1313,82 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
             team_num=steam_to_team.get(sid, 0),
         )
 
+    # Probe embedded CS2 Official Matchmaking / Premier Rank (`CCSPlayerController.m_iCompetitiveRanking`)
+    # Note: Valve Competitive uses 1..18 (rank_type 12/7/6) and Premier uses 1000..45000 (rank_type 11);
+    # Perfect World uses dummy icon slots 901..909 with rank_type 12, which we strictly filter out (`1 <= r <= 18`).
+    _OFFICIAL_18_RANKS: dict[int, tuple[str, str]] = {
+        1: ("白银 I", "silver"),
+        2: ("白银 II", "silver"),
+        3: ("白银 III", "silver"),
+        4: ("白银 IV", "silver"),
+        5: ("白银精英", "silver"),
+        6: ("大师白银", "silver"),
+        7: ("黄金新星 I", "sky"),
+        8: ("黄金新星 II", "sky"),
+        9: ("黄金新星 III", "sky"),
+        10: ("黄金新星大师", "sky"),
+        11: ("麦穗AK", "cyan"),
+        12: ("单AK", "cyan"),
+        13: ("双AK", "cyan"),
+        14: ("菊花 DMG", "purple"),
+        15: ("小老鹰 LE", "purple"),
+        16: ("大老鹰 LEM", "red"),
+        17: ("小地球 SMFC", "red"),
+        18: ("大地球 GE", "gold"),
+    }
+
+    def _decode_valve_rank(rtype: int, rval: int) -> tuple[str, str]:
+        if rtype == 11 and 1000 <= rval <= 48000:
+            tier_c = (
+                "gold"
+                if rval >= 30000
+                else (
+                    "red"
+                    if rval >= 25000
+                    else (
+                        "purple"
+                        if rval >= 15000
+                        else ("cyan" if rval >= 10000 else ("sky" if rval >= 5000 else "silver"))
+                    )
+                )
+            )
+            return f"优先 {rval:,}分", tier_c
+        if rtype in (12, 7, 6, 0) and 1 <= rval <= 18:
+            lbl, tc = _OFFICIAL_18_RANKS[rval]
+            return lbl, tc
+        return "", ""
+
+    rank_sample_ticks = sorted(
+        {
+            freeze_sample_ticks[0],
+            freeze_sample_ticks[len(freeze_sample_ticks) // 2],
+            freeze_sample_ticks[-1],
+        }
+    ) if freeze_sample_ticks else []
+    if rank_sample_ticks:
+        try:
+            df_ranks = parser.parse_ticks(
+                [
+                    "steamid",
+                    "CCSPlayerController.m_iCompetitiveRankType",
+                    "CCSPlayerController.m_iCompetitiveRanking",
+                ],
+                ticks=rank_sample_ticks,
+            )
+            if not df_ranks.empty:
+                for _, rr in df_ranks.iterrows():
+                    sid_r = str(rr.get("steamid", "") or "").strip()
+                    if sid_r not in players_map:
+                        continue
+                    rt = _safe_int(rr.get("CCSPlayerController.m_iCompetitiveRankType", 0), 0)
+                    rv = _safe_int(rr.get("CCSPlayerController.m_iCompetitiveRanking", 0), 0)
+                    r_txt, r_tier = _decode_valve_rank(rt, rv)
+                    if r_txt:
+                        players_map[sid_r].detected_rank_text = r_txt
+                        players_map[sid_r].detected_rank_tier = r_tier
+        except Exception:
+            pass
+
     highlights: list[MultiKillHighlight] = []
 
     for idx_zero, (trp, t0, t1, seg_deaths) in enumerate(ordered_rounds):
@@ -1557,6 +1637,8 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
                     last_teammate_death=last_ally_death,
                     min_hp=min_hp,
                     score=score,
+                    player_auto_rank=ps.detected_rank_text,
+                    player_auto_rank_tier=ps.detected_rank_tier,
                 )
             )
 

@@ -20,6 +20,15 @@
     bgmStartMode: "auto", // "auto" | "from_zero" | "manual"
     bgmStartSec: 0.0,
     bgmOverview: null,
+    hudCorner: "bottom_right", // "bottom_right" | "top_right" | "off"
+    rankMode: "auto", // "auto" | "manual" | "off"
+    rankPlatform: "pw", // "pw" | "5e" | "official"
+    rankPrefix: "",
+    rankTier: "C+",
+    hudCorners: [],
+    rankPrefixes: [],
+    rankPlatformTiers: {},
+    userTouchedRankPlatform: false,
     tracks: [],
     previewPlaying: false,
     previewTrackId: "",
@@ -201,7 +210,11 @@
   }
 
   function estimateNodeDurationSec(hl, idx, totalNodes, dcfg) {
-    let dur = Number(hl.combat_span_sec || 0);
+    const rawSpan = Math.max(0, Number(hl.combat_span_sec || 0));
+    // Intra-round long rotations (>3.6s) are smoothly compressed by our 2.2x~8.5x Time-Warp Fast-Forward Bridge!
+    let dur = rawSpan <= 3.6
+      ? rawSpan
+      : (3.2 + Math.min(2.4, 0.75 + 0.28 * Math.sqrt(Math.max(0, rawSpan - 2.2))));
     dur += hl.is_preaim_or_entry && hl.kill_count <= 2 ? 2.85 : 2.35;
     if (dcfg.slowmo_factor < 0.95) {
       dur += 0.36 * (1.0 / Math.max(0.35, dcfg.slowmo_factor) - 1.0);
@@ -215,12 +228,159 @@
     } else if (dcfg.inter_node_mode === "bridge_3d") {
       dur += 3.1;
     } else {
-      dur -= 0.12;
+      dur -= 0.14;
     }
     if (idx === totalNodes - 1 && dcfg.enable_outro_pullback) {
       dur += 2.45;
     }
     return Math.max(2.2, dur);
+  }
+
+  function populateRankTierOptions(platformKey, desiredTier = "") {
+    const plat = state.rankPlatformTiers[platformKey] ? platformKey : "pw";
+    state.rankPlatform = plat;
+    const tiers = state.rankPlatformTiers[plat] || [
+      { code: "none", label: "暂不标记段位", color: "silver" },
+      { code: "C", label: "C", color: "cyan" },
+      { code: "C+", label: "C+", color: "cyan" },
+      { code: "B+", label: "B+", color: "purple" },
+      { code: "A+", label: "A+", color: "red" },
+      { code: "S", label: "S", color: "gold" },
+    ];
+    const optsHtml = tiers
+      .map((t) => `<option value="${escapeHtml(t.code)}">${escapeHtml(t.label)}</option>`)
+      .join("");
+    if ($("#selRankTier")) $("#selRankTier").innerHTML = optsHtml;
+    if ($("#selSbRankTier")) $("#selSbRankTier").innerHTML = optsHtml;
+
+    const codes = new Set(tiers.map((t) => t.code));
+    let chosen = desiredTier && codes.has(desiredTier) ? desiredTier : "";
+    if (!chosen) {
+      const defByPlat = plat === "official" ? "小老鹰 LE" : "C+";
+      chosen = codes.has(defByPlat) ? defByPlat : (tiers[1]?.code || tiers[0]?.code || "C+");
+    }
+    state.rankTier = chosen;
+    if ($("#selRankPlatform")) $("#selRankPlatform").value = plat;
+    if ($("#selSbRankPlatform")) $("#selSbRankPlatform").value = plat;
+    if ($("#selRankTier")) $("#selRankTier").value = chosen;
+    if ($("#selSbRankTier")) $("#selSbRankTier").value = chosen;
+  }
+
+  function resolveClientPreviewRank() {
+    const validOrd = getValidOrderedHighlights();
+    let sampleHl = validOrd[0] || null;
+    let lockedP = null;
+    if (state.analysis) {
+      if (state.playerFilter !== "ALL") {
+        lockedP = state.analysis.players.find((p) => p.steamid === state.playerFilter) || null;
+      }
+      if (!sampleHl && state.analysis.highlights?.length) {
+        sampleHl =
+          state.analysis.highlights.find((h) => h.highlight_id === state.analysis.top_highlight_id) ||
+          state.analysis.highlights[0];
+      }
+    }
+
+    const roundStr = sampleHl ? String(sampleHl.round_num).padStart(2, "0") : "13";
+    const isPistol = Boolean(sampleHl ? sampleHl.is_pistol_round : true);
+    const playerName = sampleHl?.player_name || lockedP?.primary_name || "plzhan";
+    const autoRank = (sampleHl?.player_auto_rank || lockedP?.detected_rank_text || "").trim();
+    const autoColor = (sampleHl?.player_auto_rank_tier || lockedP?.detected_rank_tier || "").trim();
+
+    if (state.hudCorner === "off") {
+      return { cornerOff: true, roundStr, isPistol, playerName, rankText: "", rankColor: "", isAutoDetected: false };
+    }
+    if (state.rankMode === "off") {
+      return { cornerOff: false, roundStr, isPistol, playerName, rankText: "", rankColor: "", isAutoDetected: false };
+    }
+    if (state.rankMode === "auto" && autoRank) {
+      return {
+        cornerOff: false,
+        roundStr,
+        isPistol,
+        playerName,
+        rankText: autoRank,
+        rankColor: autoColor || "cyan",
+        isAutoDetected: true,
+      };
+    }
+
+    const tierCode = (state.rankTier || "").trim();
+    if (!tierCode || tierCode.toLowerCase() === "none") {
+      return { cornerOff: false, roundStr, isPistol, playerName, rankText: "", rankColor: "", isAutoDetected: false };
+    }
+    const tiers = state.rankPlatformTiers[state.rankPlatform] || [];
+    const tierObj = tiers.find((t) => t.code === tierCode);
+    let col = tierObj?.color || "cyan";
+    const pref = (state.rankPrefix || "").trim();
+    if (pref === "魔王" && ["cyan", "purple", "red"].includes(col)) {
+      col = "gold";
+    }
+    const fullText = pref ? `${pref} ${tierCode}` : tierCode;
+    return {
+      cornerOff: false,
+      roundStr,
+      isPistol,
+      playerName,
+      rankText: fullText,
+      rankColor: col,
+      isAutoDetected: false,
+    };
+  }
+
+  function refreshHudCornerMiniPreviews() {
+    if ($("#selHudCorner")) $("#selHudCorner").value = state.hudCorner;
+    if ($("#selSbHudCorner")) $("#selSbHudCorner").value = state.hudCorner;
+    if ($("#selRankMode")) $("#selRankMode").value = state.rankMode;
+    if ($("#selSbRankMode")) $("#selSbRankMode").value = state.rankMode;
+    if ($("#selRankPlatform")) $("#selRankPlatform").value = state.rankPlatform;
+    if ($("#selSbRankPlatform")) $("#selSbRankPlatform").value = state.rankPlatform;
+    if ($("#selRankPrefix")) $("#selRankPrefix").value = state.rankPrefix;
+    if ($("#selSbRankPrefix")) $("#selSbRankPrefix").value = state.rankPrefix;
+    if ($("#selRankTier")) $("#selRankTier").value = state.rankTier;
+    if ($("#selSbRankTier")) $("#selSbRankTier").value = state.rankTier;
+
+    const disableDropdowns = state.hudCorner === "off" || state.rankMode === "off";
+    const tabBox = $("#tabRankSelectorBox");
+    const sbWrap = $("#sbRankSelectsWrap");
+    if (tabBox) tabBox.style.opacity = disableDropdowns ? "0.48" : "1";
+    if (sbWrap) sbWrap.style.opacity = disableDropdowns ? "0.42" : "1";
+    ["#selRankPlatform", "#selRankPrefix", "#selRankTier", "#selSbRankPlatform", "#selSbRankPrefix", "#selSbRankTier"].forEach((s) => {
+      const el = $(s);
+      if (el) el.disabled = disableDropdowns;
+    });
+
+    const info = resolveClientPreviewRank();
+    let html = "";
+    if (info.cornerOff) {
+      html = `<div class="hud-mini-info"><span class="muted-xs">🚫 纯净画面模式 (无角标叠加)</span></div>`;
+    } else {
+      const crestSym = info.rankColor === "gold" ? "★" : (info.rankColor === "red" || info.rankColor === "purple" ? "❖" : "◈");
+      const crestHtml = info.rankText
+        ? `<div class="hud-mini-crest tier-${escapeHtml(info.rankColor || "cyan")}"><span>${crestSym} ${escapeHtml(info.rankText)}</span></div>`
+        : "";
+      const pistolHtml = info.isPistol ? `<span style="color:#cbd5e1;font-weight:700"> · 手枪局</span>` : "";
+      const pShort = info.playerName.length > 13 ? `${info.playerName.slice(0, 12)}…` : info.playerName;
+      html = `${crestHtml}<div class="hud-mini-info"><span><b style="color:#ffb800">ROUND ${escapeHtml(info.roundStr)}</b>${pistolHtml} &nbsp;|&nbsp; <b style="color:#38bdf8">${escapeHtml(pShort)}</b></span></div>`;
+    }
+
+    if ($("#tabHudMiniPreview")) $("#tabHudMiniPreview").innerHTML = html;
+    if ($("#sbHudMiniPreview")) $("#sbHudMiniPreview").innerHTML = html;
+
+    const hintEl = $("#lblAutoRankHint");
+    if (hintEl) {
+      const posLabel = state.hudCorner === "top_right" ? "右上角" : state.hudCorner === "off" ? "已隐藏" : "右下角";
+      if (info.isAutoDetected) {
+        hintEl.textContent = `✨ 已从录像自动识别段位 (${posLabel}):`;
+        hintEl.style.color = "#34d399";
+      } else if (state.analysis && !state.analysis.has_auto_ranks && state.rankMode === "auto") {
+        hintEl.textContent = `${state.analysis.platform || "完美/5E"}天梯采用所选段位 (${posLabel}):`;
+        hintEl.style.color = "#94a3b8";
+      } else {
+        hintEl.textContent = `角标实机预览 (${posLabel}):`;
+        hintEl.style.color = "#94a3b8";
+      }
+    }
   }
 
   function estimateTotalMasterDurationSec() {
@@ -253,6 +413,10 @@
 
     if (hl.is_preaim_or_entry && hl.kill_count <= 2) {
       parts.push("⌖预瞄搜点长前摇");
+    }
+
+    if (Number(hl.combat_span_sec || 0) >= 4.2 && hl.kill_count >= 2) {
+      parts.push("⏩同局转点倍速连贯");
     }
 
     if (dcfg.enable_duel_3p && hl.duel_3p_avail > 0) {
@@ -435,11 +599,11 @@
       empty.id = "emptyPlaceholder";
       empty.innerHTML = `
         <div class="empty-emblem">⌖</div>
-        <div class="empty-heading">COUNTER-STRIKE 2 TACTICAL NODE ANALYZER v2.2</div>
+        <div class="empty-heading">COUNTER-STRIKE 2 TACTICAL NODE ANALYZER v2.2.1</div>
         <p class="empty-desc">
           点击上方 <b>「📂 选择文件」</b> 或 <b>「⚡ 载入最新对局」</b><br />
-          3~5 秒自动解析整场 <b>1K ~ 5K 全档位节点</b> 与 <b>「🎯 预瞄秒杀 / 搜点突破 / 首杀破点」</b><br />
-          支持 <b>节点间极速高能闪切</b>、<b>开拍前自由拖拽调整先后顺序</b> 与 <b>全片一镜连贯配乐起播选段</b>
+          自动解析整场 <b>1K ~ 5K 全档位节点</b>、<b>「🎯 预瞄搜点突破」</b> 与 <b>官匹内置段位（完美/5E支持固定格式段位角标）</b><br />
+          支持 <b>同回合内倍速快进一镜连贯</b>、<b>跨回合极速闪切 + 右下角极简回合/段位角标</b> 与 <b>全片连贯配乐选段</b>
         </p>
       `;
       viewport.appendChild(empty);
@@ -603,6 +767,7 @@
       const firstTag = `开篇:R${String(validSelected[0].round_num).padStart(2, "0")}`;
       sub.textContent = `${who} · 共 ${cnt} 段 (${firstTag} · 点击排片确认)`;
     }
+    refreshHudCornerMiniPreviews();
   }
 
   function applyAnalysisData(analysis) {
@@ -619,9 +784,22 @@
 
     const ver = analysis.demo_patch_version ? `v${analysis.demo_patch_version}` : "未知版本";
     const warn = analysis.version_warning ? " ⚠旧版协议" : "";
+    const rankTag = analysis.has_auto_ranks ? " · ✨已识别段位" : "";
     const sumEl = $("#lblMatchSummary");
-    sumEl.textContent = `[${analysis.platform} · ${ver}${warn}] ${analysis.map_display} · ${analysis.total_rounds}局 · ${analysis.counts["3k_plus"]}多杀 / ${analysis.counts.preaim_12k}突破`;
+    sumEl.textContent = `[${analysis.platform} · ${ver}${warn}${rankTag}] ${analysis.map_display} · ${analysis.total_rounds}局 · ${analysis.counts["3k_plus"]}多杀 / ${analysis.counts.preaim_12k}突破`;
     sumEl.style.color = analysis.version_warning ? "#ef4444" : "#ffb800";
+
+    // Auto-match rank dropdown platform to detected Demo platform unless manually overridden
+    if (!state.userTouchedRankPlatform) {
+      const platStr = String(analysis.platform || "");
+      if (analysis.has_auto_ranks || platStr.includes("官")) {
+        populateRankTierOptions("official", state.rankTier);
+      } else if (platStr.includes("5E")) {
+        populateRankTierOptions("5e", state.rankTier);
+      } else if (platStr.includes("完美")) {
+        populateRankTierOptions("pw", state.rankTier);
+      }
+    }
 
     const globalEpov = $("#chkEnemyPovDefault").checked;
     const initIds = [];
@@ -639,7 +817,8 @@
     for (const p of analysis.players) {
       const opt = document.createElement("option");
       opt.value = p.steamid;
-      opt.textContent = `${p.display_name}  [${p.multikill_total}多杀 · ${p.preaim_entry_count}突破 | ${p.kills}K/${p.deaths}D ${Math.round(p.hs_percent)}%HS]`;
+      const pRank = p.detected_rank_text ? ` [${p.detected_rank_text}]` : "";
+      opt.textContent = `${p.display_name}${pRank}  [${p.multikill_total}多杀 · ${p.preaim_entry_count}突破 | ${p.kills}K/${p.deaths}D ${Math.round(p.hs_percent)}%HS]`;
       selP.appendChild(opt);
     }
 
@@ -875,6 +1054,11 @@
       bgm_volume: parseFloat($("#rngBgmVol").value || "0.80"),
       bgm_start_mode: state.bgmStartMode,
       bgm_start_sec: Number(getEffectiveBgmStartSec().toFixed(2)),
+      hud_corner: state.hudCorner,
+      rank_badge_mode: state.rankMode,
+      rank_platform: state.rankPlatform,
+      rank_prefix: state.rankPrefix,
+      rank_tier: state.rankTier,
     };
   }
 
@@ -895,10 +1079,10 @@
 
     const cutText =
       dcfg.inter_node_mode === "bridge_3d"
-        ? "🌐 跨节点 3D 走廊移步换境穿梭（配乐连贯不断）"
+        ? "🌐 跨回合 3D 走廊移步换境 + 角标切局提示（配乐连贯不断）"
         : dcfg.inter_node_mode === "whip_cut"
-        ? "💨 0.12s 动模急甩无缝快切（配乐连贯不断）"
-        : "⚡ 0.12s 高能闪切无缝衔接（配乐连贯不断）";
+        ? "💨 跨回合 0.14s 动模急甩快切 + 角标切局提示（配乐连贯不断）"
+        : "⚡ 跨回合 0.14s 高能闪切 + 角标切局提示（配乐连贯不断）";
 
     const frag = document.createDocumentFragment();
 
@@ -1039,9 +1223,13 @@
       frag.appendChild(row);
 
       if (idx < n - 1) {
+        const nextHl = ordered[idx + 1];
+        const sameRound = nextHl && nextHl.round_num === hl.round_num;
         const conn = document.createElement("div");
         conn.className = "sb-cut-connector";
-        conn.textContent = cutText;
+        conn.textContent = sameRound
+          ? "⏩ 同回合内连贯推进（长间隔自动倍速快进过渡 · 配乐不断）"
+          : cutText;
         frag.appendChild(conn);
       }
     });
@@ -1074,6 +1262,7 @@
     });
     $("#selSbExportMode").value = $("#selExportMode").value || "merge";
     setActiveBgmMode(getActiveBgmMode());
+    refreshHudCornerMiniPreviews();
 
     renderStoryboardTimeline();
     $("#modalStoryboard").classList.remove("hidden");
@@ -1155,7 +1344,7 @@
 
   async function openPathWizard(firstRun = false) {
     $("#lblWizardTitle").textContent = firstRun
-      ? "👋 欢迎使用 CS2 高光自动剪辑器 v2.2！请先确认 Demo 存放路径"
+      ? "👋 欢迎使用 CS2 高光自动剪辑器 v2.2.1！请先确认 Demo 存放路径"
       : "⚙ 配置各平台 Demo 录像目录与 CS2 游戏根目录";
     for (const k of WIZ_KEYS) {
       const val = k === "cs2_root" ? ($("#inpCs2Root").value.trim() || state.settings[k] || "") : (state.settings[k] || "");
@@ -1554,6 +1743,43 @@
       $("#selSbExportMode").value = ev.target.value;
     });
 
+    // Corner HUD & Fixed-Format Rank Badge Two-Way Sync (Tab 3 <-> Storyboard Modal)
+    const onCornerChanged = (val) => {
+      state.hudCorner = val || "bottom_right";
+      refreshHudCornerMiniPreviews();
+    };
+    $("#selHudCorner")?.addEventListener("change", (ev) => onCornerChanged(ev.target.value));
+    $("#selSbHudCorner")?.addEventListener("change", (ev) => onCornerChanged(ev.target.value));
+
+    const onRankModeChanged = (val) => {
+      state.rankMode = val || "auto";
+      refreshHudCornerMiniPreviews();
+    };
+    $("#selRankMode")?.addEventListener("change", (ev) => onRankModeChanged(ev.target.value));
+    $("#selSbRankMode")?.addEventListener("change", (ev) => onRankModeChanged(ev.target.value));
+
+    const onRankPlatChanged = (val) => {
+      state.userTouchedRankPlatform = true;
+      populateRankTierOptions(val || "pw", state.rankTier);
+      refreshHudCornerMiniPreviews();
+    };
+    $("#selRankPlatform")?.addEventListener("change", (ev) => onRankPlatChanged(ev.target.value));
+    $("#selSbRankPlatform")?.addEventListener("change", (ev) => onRankPlatChanged(ev.target.value));
+
+    const onRankPrefixChanged = (val) => {
+      state.rankPrefix = val || "";
+      refreshHudCornerMiniPreviews();
+    };
+    $("#selRankPrefix")?.addEventListener("change", (ev) => onRankPrefixChanged(ev.target.value));
+    $("#selSbRankPrefix")?.addEventListener("change", (ev) => onRankPrefixChanged(ev.target.value));
+
+    const onRankTierChanged = (val) => {
+      state.rankTier = val || "C+";
+      refreshHudCornerMiniPreviews();
+    };
+    $("#selRankTier")?.addEventListener("change", (ev) => onRankTierChanged(ev.target.value));
+    $("#selSbRankTier")?.addEventListener("change", (ev) => onRankTierChanged(ev.target.value));
+
     // Quick Sort Presets inside Storyboard Modal
     $$("[data-sbsort]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1864,12 +2090,49 @@
         .join("");
 
       $("#selInterNodeMode").innerHTML = (boot.inter_node_modes || [
-        { code: "flash_cut", label: "⚡ 高能闪切衔接 (默认推荐 · 零停顿最流畅)" },
+        { code: "flash_cut", label: "⚡ 高能闪切衔接 (默认推荐 · 跨回合干脆分明)" },
         { code: "whip_cut", label: "💨 动模甩镜快切 (无闪白横向急甩衔接)" },
         { code: "bridge_3d", label: "🌐 3D 空间移步换境 (跨场景走廊穿梭入眼)" },
       ])
         .map((m) => `<option value="${m.code}">${escapeHtml(m.label)}</option>`)
         .join("");
+
+      state.hudCorners = boot.hud_corners || [
+        { code: "bottom_right", label: "右下角极简回合+段位角标 (推荐 · 避开右上原生击杀栏)" },
+        { code: "top_right", label: "右上角极简回合+段位角标" },
+        { code: "off", label: "纯净无角标画面 (关闭一切文字叠加)" },
+      ];
+      const cornerOptsHtml = state.hudCorners
+        .map((c) => `<option value="${escapeHtml(c.code)}">${escapeHtml(c.label)}</option>`)
+        .join("");
+      const sbCornerShortMap = {
+        bottom_right: "右下角角标 (推荐)",
+        top_right: "右上角角标",
+        off: "纯净无角标",
+      };
+      const sbCornerOptsHtml = state.hudCorners
+        .map((c) => `<option value="${escapeHtml(c.code)}">${escapeHtml(sbCornerShortMap[c.code] || c.label)}</option>`)
+        .join("");
+      if ($("#selHudCorner")) $("#selHudCorner").innerHTML = cornerOptsHtml;
+      if ($("#selSbHudCorner")) $("#selSbHudCorner").innerHTML = sbCornerOptsHtml;
+
+      state.rankPrefixes = boot.rank_prefixes || [
+        { code: "", label: "无前缀 (标准段位)" },
+        { code: "精英", label: "精英 (如: 精英 C+)" },
+        { code: "巅峰", label: "巅峰 (如: 巅峰 A+)" },
+        { code: "大师", label: "大师 (如: 大师 B+)" },
+        { code: "魔王", label: "魔王 (如: 魔王 S)" },
+      ];
+      const prefixOptsHtml = state.rankPrefixes
+        .map((p) => `<option value="${escapeHtml(p.code)}">${escapeHtml(p.label)}</option>`)
+        .join("");
+      const sbPrefixOptsHtml = state.rankPrefixes
+        .map((p) => `<option value="${escapeHtml(p.code)}">${escapeHtml(p.code ? `前缀: ${p.code}` : "无前缀")}</option>`)
+        .join("");
+      if ($("#selRankPrefix")) $("#selRankPrefix").innerHTML = prefixOptsHtml;
+      if ($("#selSbRankPrefix")) $("#selSbRankPrefix").innerHTML = sbPrefixOptsHtml;
+
+      state.rankPlatformTiers = boot.rank_platform_tiers || {};
 
       $("#selColorGrade").innerHTML = (boot.color_grades || [])
         .map((g) => `<option value="${g.code}">${escapeHtml(g.label)}</option>`)
@@ -1933,6 +2196,12 @@
       $("#inpCs2Root").value = cfg.cs2_root || "";
       $("#inpOutputDir").value = cfg.output_dir || "";
 
+      state.hudCorner = ["bottom_right", "top_right", "off"].includes(cfg.hud_corner) ? cfg.hud_corner : "bottom_right";
+      state.rankMode = ["auto", "manual", "off"].includes(cfg.rank_badge_mode) ? cfg.rank_badge_mode : "auto";
+      state.rankPrefix = typeof cfg.rank_prefix === "string" ? cfg.rank_prefix : "";
+      populateRankTierOptions(cfg.rank_platform || "pw", cfg.rank_tier || "C+");
+      refreshHudCornerMiniPreviews();
+
       selectStyleTemplate(state.activeStyleId, false);
       syncBgmStartControlsUI();
       if (cfg.custom_bgm_path) {
@@ -1942,14 +2211,22 @@
       if (boot.status?.logs) appendLogLines(boot.status.logs);
       if (boot.analysis) applyAnalysisData(boot.analysis);
 
-      if (!cfg.paths_confirmed) {
+      const urlPrev = new URLSearchParams(window.location.search).get("preview");
+      if (urlPrev === "storyboard") {
+        await openStoryboardModal();
+      } else if (urlPrev === "export") {
+        document.querySelector('.studio-tab[data-tab="tabExport"]')?.click();
+      } else if (!cfg.paths_confirmed) {
         openPathWizard(true);
       }
     } catch (err) {
       showToast(`初始化失败: ${err.message}`, "err");
     }
 
-    pollStatusLoop();
+    const urlPrev = new URLSearchParams(window.location.search).get("preview");
+    if (!urlPrev) {
+      pollStatusLoop();
+    }
   }
 
   document.addEventListener("DOMContentLoaded", initStudio);

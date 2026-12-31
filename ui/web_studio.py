@@ -66,11 +66,15 @@ from core.strategy_engine import (
 )
 from core.styles import (
     COLOR_GRADE_LABELS,
+    HUD_CORNER_LABELS,
     INTER_NODE_MODE_LABELS,
     INTRO_MODE_LABELS,
     ORDERED_STYLE_IDS,
+    RANK_PLATFORM_TIERS,
+    RANK_PREFIX_OPTIONS,
     STYLE_TEMPLATES,
     DirectorConfig,
+    resolve_effective_rank_badge,
 )
 from core.video_composer import build_master_collection_plan, compose_export_pipeline
 
@@ -192,7 +196,7 @@ class StudioStateController:
         self.shutdown_requested: bool = False
 
         self.append_log(
-            f"系统就绪 (v2.2 HTML5 GPU 加速工作台 · 节点闪切 & 自由排片 & 全片连贯配乐)：CS2客户端 v{self.client_patch.get('patch_str') or '未知'} | "
+            f"系统就绪 (v2.2.1 HTML5 GPU 工作台 · 同局倍速连贯 & 右下极简回合段位角标)：CS2客户端 v{self.client_patch.get('patch_str') or '未知'} | "
             f"原生全屏 {self.game_vid_cfg['aspect_label']} ({self.game_vid_cfg['width']}×{self.game_vid_cfg['height']}) 拉伸管线待命。"
         )
 
@@ -255,7 +259,7 @@ class StudioStateController:
             })
 
         return {
-            "version": "2.2.0",
+            "version": "2.2.1",
             "client_patch": self.client_patch,
             "game_video": {
                 "width": gw,
@@ -268,6 +272,12 @@ class StudioStateController:
             "styles": styles_payload,
             "intro_modes": [{"code": k, "label": v} for k, v in INTRO_MODE_LABELS.items()],
             "inter_node_modes": [{"code": k, "label": v} for k, v in INTER_NODE_MODE_LABELS.items()],
+            "hud_corners": [{"code": k, "label": v} for k, v in HUD_CORNER_LABELS.items()],
+            "rank_prefixes": [{"code": k, "label": v} for k, v in RANK_PREFIX_OPTIONS],
+            "rank_platform_tiers": {
+                plat: [{"code": c, "label": l, "color": col} for c, l, col in items]
+                for plat, items in RANK_PLATFORM_TIERS.items()
+            },
             "color_grades": [{"code": k, "label": v} for k, v in COLOR_GRADE_LABELS.items()],
             "resolution_options": res_options,
             "analysis": self.serialize_analysis(),
@@ -344,6 +354,8 @@ class StudioStateController:
                 "multikill_total": p.multikill_total,
                 "preaim_entry_count": p.preaim_entry_count,
                 "total_nodes": p.total_nodes,
+                "detected_rank_text": p.detected_rank_text,
+                "detected_rank_tier": p.detected_rank_tier,
             }
             for p in res.players
         ]
@@ -375,6 +387,8 @@ class StudioStateController:
                 "is_pistol_round": h.is_pistol_round,
                 "player_steamid": h.player_steamid,
                 "player_name": h.player_name,
+                "player_auto_rank": h.player_auto_rank,
+                "player_auto_rank_tier": h.player_auto_rank_tier,
                 "team_side": h.team_side,
                 "kill_count": h.kill_count,
                 "headshot_count": h.headshot_count,
@@ -418,6 +432,7 @@ class StudioStateController:
             "client_patch_version": res.client_patch_version,
             "version_warning": res.version_warning,
             "top_highlight_id": top_id,
+            "has_auto_ranks": any(bool(p.detected_rank_text) for p in res.players),
             "counts": {
                 "all": len(res.highlights),
                 "featured": cnt_feat,
@@ -792,8 +807,15 @@ class StudioStateController:
                     f"目标主角: {', '.join(players_involved)}"
                 )
                 self.append_log(f"  排片顺序: {order_chain}")
+                hud_c = str(cfg.get("hud_corner", "bottom_right") or "bottom_right")
+                eff_r_txt, _ = resolve_effective_rank_badge(
+                    cfg,
+                    auto_rank_text=selected_hls[0].player_auto_rank,
+                    auto_rank_tier=selected_hls[0].player_auto_rank_tier,
+                )
+                rank_log = f"段位徽章: [{eff_r_txt}]" if eff_r_txt else "段位徽章: 不显示"
                 self.append_log(
-                    f"  导演风格: 【{s_prof.title_cn}】 | 节点衔接: {inter_lbl} | 导出模式: {cfg.get('export_mode', 'both')}"
+                    f"  导演风格: 【{s_prof.title_cn}】 | 节点衔接: {inter_lbl} | 角标: {HUD_CORNER_LABELS.get(hud_c, hud_c)} ({rank_log})"
                 )
                 if dcfg.enable_mvp_showcase or dcfg.intro_mode == "mvp_low_angle":
                     self.append_log(
@@ -876,6 +898,8 @@ class StudioStateController:
                     bgm_volume=float(cfg.get("bgm_volume", 0.80)),
                     bgm_start_mode=str(cfg.get("bgm_start_mode", "auto")),
                     bgm_start_sec=float(cfg.get("bgm_start_sec", 0.0)),
+                    hud_corner=str(cfg.get("hud_corner", "bottom_right")),
+                    rank_settings=cfg,
                     auto_clean=True,
                     log_cb=self.append_log,
                     progress_cb=lambda f, msg: self.set_stage(0.57 + f * 0.43, f"阶段 2/2 · {msg}"),
@@ -930,20 +954,26 @@ def create_studio_http_server(controller: StudioStateController) -> ThreadingHTT
 
         def _send_json(self, status: int, data: dict[str, Any]):
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                pass
 
         def _send_bytes(self, status: int, content_type: str, raw: bytes, cache_ctrl: str = "no-cache"):
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", cache_ctrl)
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", cache_ctrl)
+                self.end_headers()
+                self.wfile.write(raw)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                pass
 
         def _check_token(self, parsed_qs: dict[str, list[str]]) -> bool:
             hdr_tok = self.headers.get("X-Studio-Token", "").strip()

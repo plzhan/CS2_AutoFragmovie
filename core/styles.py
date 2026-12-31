@@ -35,10 +35,136 @@ INTRO_MODE_LABELS: dict[str, str] = {
 INTRO_LABEL_TO_MODE: dict[str, str] = {v: k for k, v in INTRO_MODE_LABELS.items()}
 
 INTER_NODE_MODE_LABELS: dict[str, str] = {
-    "flash_cut": "⚡ 高能闪切衔接 (默认推荐 · 零停顿最流畅)",
+    "flash_cut": "⚡ 高能闪切衔接 (默认推荐 · 跨回合干脆分明)",
     "whip_cut": "💨 动模甩镜快切 (无闪白横向急甩衔接)",
     "bridge_3d": "🌐 3D 空间移步换境 (跨场景走廊穿梭入眼)",
 }
+
+HUD_CORNER_LABELS: dict[str, str] = {
+    "bottom_right": "右下角极简回合+段位角标 (推荐 · 避开右上原生击杀栏)",
+    "top_right": "右上角极简回合+段位角标",
+    "off": "纯净无角标画面 (关闭一切文字叠加)",
+}
+
+RANK_PREFIX_OPTIONS: list[tuple[str, str]] = [
+    ("", "无前缀 (标准段位)"),
+    ("精英", "精英 (如: 精英 C+)"),
+    ("巅峰", "巅峰 (如: 巅峰 A+)"),
+    ("大师", "大师 (如: 大师 B+)"),
+    ("战神", "战神 (如: 战神 2200+)"),
+    ("传奇", "传奇 (如: 传奇 2400+)"),
+    ("魔王", "魔王 (如: 魔王 S)"),
+]
+
+RANK_PLATFORM_TIERS: dict[str, list[tuple[str, str, str]]] = {
+    "pw": [
+        ("none", "暂不标记段位", "silver"),
+        ("D", "D", "silver"),
+        ("D+", "D+", "silver"),
+        ("C", "C", "cyan"),
+        ("C+", "C+", "cyan"),
+        ("B", "B", "purple"),
+        ("B+", "B+", "purple"),
+        ("A", "A", "red"),
+        ("A+", "A+", "red"),
+        ("S", "S (完美魔王段)", "gold"),
+        ("S+", "S+ (巅峰荣耀)", "gold"),
+    ],
+    "5e": [
+        ("none", "暂不标记段位", "silver"),
+        ("D", "D", "silver"),
+        ("D+", "D+", "silver"),
+        ("C", "C", "cyan"),
+        ("C+", "C+", "cyan"),
+        ("B", "B", "purple"),
+        ("B+", "B+", "purple"),
+        ("A", "A", "red"),
+        ("A+", "A+", "red"),
+        ("S", "S", "gold"),
+        ("S+", "S+", "gold"),
+        ("1400+", "1400+ 分段", "sky"),
+        ("1600+", "1600+ 分段", "cyan"),
+        ("1800+", "1800+ 分段", "cyan"),
+        ("2000+", "2000+ 分段", "purple"),
+        ("2200+", "2200+ 分段", "purple"),
+        ("2400+", "2400+ 分段", "red"),
+        ("2600+", "2600+ 分段", "gold"),
+        ("2800+", "2800+ 分段", "gold"),
+        ("5EPL", "5EPL 职业精英", "gold"),
+    ],
+    "official": [
+        ("none", "暂不标记段位", "silver"),
+        ("白银", "白银", "silver"),
+        ("黄金新星", "黄金新星", "sky"),
+        ("麦穗AK", "麦穗AK", "cyan"),
+        ("单AK", "单AK", "cyan"),
+        ("双AK", "双AK", "cyan"),
+        ("菊花 DMG", "菊花 DMG", "purple"),
+        ("小老鹰 LE", "小老鹰 LE", "purple"),
+        ("大老鹰 LEM", "大老鹰 LEM", "red"),
+        ("小地球 SMFC", "小地球 SMFC", "red"),
+        ("大地球 GE", "大地球 GE", "gold"),
+        ("优先 5000+", "优先 5,000+", "sky"),
+        ("优先 10000+", "优先 10,000+", "cyan"),
+        ("优先 15000+", "优先 15,000+", "purple"),
+        ("优先 20000+", "优先 20,000+", "purple"),
+        ("优先 25000+", "优先 25,000+", "red"),
+        ("优先 30000+", "优先 30,000+", "gold"),
+    ],
+}
+
+
+def infer_rank_tier_color(rank_text: str) -> str:
+    rt = (rank_text or "").strip().upper()
+    if not rt or rt == "NONE":
+        return "silver"
+    for plat_list in RANK_PLATFORM_TIERS.values():
+        for code, _, col in plat_list:
+            if code.upper() == rt:
+                return col
+    if any(k in rt for k in ("S+", "魔王", "大地球", "GE", "5EPL", "30000", "30,000", "2800", "2600")):
+        return "gold"
+    if rt == "S" or rt.endswith(" S"):
+        return "gold"
+    if any(k in rt for k in ("A+", "大老鹰", "小地球", "LEM", "SMFC", "25000", "25,000", "2400")) or rt.endswith("A"):
+        return "red"
+    if any(k in rt for k in ("B+", "菊花", "小老鹰", "DMG", "LE", "20000", "20,000", "15000", "15,000", "2200", "2000")) or rt.endswith("B"):
+        return "purple"
+    if any(k in rt for k in ("C+", "AK", "1800", "1600", "10000", "10,000")) or rt.endswith("C"):
+        return "cyan"
+    if any(k in rt for k in ("黄金", "1400", "5000", "5,000")):
+        return "sky"
+    return "silver"
+
+
+def resolve_effective_rank_badge(
+    settings: dict,
+    auto_rank_text: str = "",
+    auto_rank_tier: str = "",
+) -> tuple[str, str]:
+    """
+    Resolves `(badge_text, tier_color_key)` for a highlight's protagonist:
+      - `off`: hidden `("", "")`
+      - `auto`: uses Demo-embedded rank (`auto_rank_text`) when present (Official MM/Premier),
+                otherwise falls back to user's structured rank dropdown (`rank_prefix` + `rank_tier`)
+      - `manual`: always uses user's structured rank dropdown (`rank_prefix` + `rank_tier`).
+    """
+    mode = str(settings.get("rank_badge_mode", "auto") or "auto").strip()
+    if mode == "off":
+        return "", ""
+    if mode == "auto" and (auto_rank_text or "").strip():
+        at = auto_rank_text.strip()
+        return at, (auto_rank_tier or infer_rank_tier_color(at))
+
+    tier = str(settings.get("rank_tier", "C+") or "").strip()
+    if not tier or tier.lower() == "none":
+        return "", ""
+    prefix = str(settings.get("rank_prefix", "") or "").strip()
+    full_txt = f"{prefix} {tier}".strip() if prefix else tier
+    col = infer_rank_tier_color(tier)
+    if prefix in ("魔王", "巅峰") and col in ("cyan", "purple", "red"):
+        col = "gold" if prefix == "魔王" else col
+    return full_txt, col
 
 COLOR_GRADE_LABELS: dict[str, str] = {
     "classic_vivid": "原版实战锐利色彩 (Classic Vivid)",

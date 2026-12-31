@@ -46,7 +46,7 @@ from .config import (
 )
 from .demo_analyzer import MultiKillHighlight
 from .strategy_engine import EditSegmentSpec, HlaeTakeSpec, InterHighlightBridgePlan, RoundEditPlan
-from .styles import DirectorConfig, STYLE_TEMPLATES, get_segment_color_grade
+from .styles import DirectorConfig, STYLE_TEMPLATES, get_segment_color_grade, resolve_effective_rank_badge
 
 FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 OUT_FPS = 60
@@ -289,6 +289,292 @@ def _fmt_ass_ts(sec: float) -> str:
     return f"{h}:{m:02d}:{s:05.2f}"
 
 
+def _esc_ass_text(raw: str) -> str:
+    return (
+        str(raw or "")
+        .replace(chr(92), "／")
+        .replace("{", "［")
+        .replace("}", "］")
+        .strip()
+    )
+
+
+def _visual_text_units(s: str) -> float:
+    total = 0.0
+    for ch in str(s or ""):
+        total += 1.72 if ord(ch) > 127 else 0.94
+    return total
+
+
+_RANK_TIER_ASS_STYLES: dict[str, dict[str, str]] = {
+    "gold": {"fill": "&H00B8FF&", "border": "&H6CE2FF&", "txt": "&H100B06&", "sub": "&H2B1E10&", "icon": "★"},
+    "red": {"fill": "&H3B2BF0&", "border": "&H7A70FF&", "txt": "&HFFFFFF&", "sub": "&HDCE2FF&", "icon": "❖"},
+    "purple": {"fill": "&HD6268A&", "border": "&HFFA8E2&", "txt": "&HFFFFFF&", "sub": "&HF5DCFF&", "icon": "❖"},
+    "cyan": {"fill": "&HC68402&", "border": "&HFFD038&", "txt": "&HFFFFFF&", "sub": "&HFFF0C8&", "icon": "❖"},
+    "sky": {"fill": "&HA46803&", "border": "&HFFD278&", "txt": "&HFFFFFF&", "sub": "&HFFE8C8&", "icon": "◈"},
+    "silver": {"fill": "&H665545&", "border": "&HD8C8B8&", "txt": "&HF8FAFC&", "sub": "&HE2E8F0&", "icon": "◈"},
+}
+
+
+def _build_broadcast_corner_ass_events(
+    timeline: list[dict],
+    total_dur: float,
+    play_w: int,
+    play_h: int,
+    hud_corner: str = "bottom_right",
+    rank_settings: dict | None = None,
+) -> list[dict]:
+    if hud_corner == "off" or not timeline:
+        return []
+
+    sc = play_h / 1080.0
+    px = lambda v: max(1, int(round(v * sc)))
+    cfg = rank_settings or {}
+    events: list[dict] = []
+
+    blocks: list[dict] = []
+    for item in timeline:
+        seg: EditSegmentSpec = item["spec"]
+        if seg.kind == "MVP_SHOWCASE":
+            continue
+        r_num = int(getattr(seg, "round_num", 0) or 0)
+        owner = str(getattr(seg, "owner_name", "") or "").strip()
+        if r_num <= 0:
+            continue
+        if blocks and blocks[-1]["round_num"] == r_num and blocks[-1]["owner_name"] == owner:
+            blocks[-1]["end"] = item["end"]
+            blocks[-1]["items"].append(item)
+        else:
+            blocks.append({
+                "round_num": r_num,
+                "is_pistol": bool(getattr(seg, "is_pistol_round", False)),
+                "owner_name": owner,
+                "tier_tag": str(getattr(seg, "round_tier_tag", "") or ""),
+                "auto_rank": str(getattr(seg, "player_auto_rank", "") or ""),
+                "auto_rank_tier": str(getattr(seg, "player_auto_rank_tier", "") or ""),
+                "start": item["start"],
+                "end": item["end"],
+                "items": [item],
+            })
+
+    card_h = px(66)
+    slant = px(13)
+
+    for b_idx, blk in enumerate(blocks):
+        b_st = max(0.04, float(blk["start"]) + (0.04 if b_idx > 0 else 0.10))
+        b_en = min(total_dur - 0.10, float(blk["end"]) - (0.35 if b_idx == len(blocks) - 1 else 0.04))
+        if b_en - b_st < 0.25:
+            continue
+
+        rank_txt, rank_col_key = resolve_effective_rank_badge(
+            cfg,
+            auto_rank_text=blk["auto_rank"],
+            auto_rank_tier=blk["auto_rank_tier"],
+        )
+        has_rank = bool(rank_txt)
+        r_pal = _RANK_TIER_ASS_STYLES.get(rank_col_key or "cyan", _RANK_TIER_ASS_STYLES["cyan"])
+
+        r_num = blk["round_num"]
+        pistol_txt = " · 手枪局" if blk["is_pistol"] else ""
+        round_plain = f"ROUND {r_num:02d}{pistol_txt}"
+        owner_raw = blk["owner_name"] or "PLAYER"
+        owner_short = (owner_raw[:14] + "…") if len(owner_raw) > 15 else owner_raw
+        owner_esc = _esc_ass_text(owner_short)
+        rank_esc = _esc_ass_text(rank_txt)
+
+        if has_rank:
+            crest_w = max(px(96), px(38 + _visual_text_units(rank_txt) * 14.5))
+        else:
+            crest_w = px(10)
+
+        top_units = _visual_text_units(round_plain) + _visual_text_units(owner_short) + 3.2
+        info_w = max(px(236), px(38 + top_units * 12.2))
+        card_w = crest_w + info_w
+
+        x0 = max(px(16), play_w - card_w - slant - px(28))
+        y0 = (play_h - card_h - px(24)) if hud_corner != "top_right" else px(24)
+
+        poly_card = f"m {slant} 0 l {card_w + slant} 0 l {card_w} {card_h} l 0 {card_h}"
+        events.append({
+            "layer": 0,
+            "start": b_st,
+            "end": b_en,
+            "style": "HudVec",
+            "text": (
+                rf"{{\an7\pos({x0 + px(4)},{y0 + px(5)})\p1\c&H060402&\1a&H78&\bord0\shad0}}{poly_card}{{\p0}}"
+            ),
+        })
+        events.append({
+            "layer": 1,
+            "start": b_st,
+            "end": b_en,
+            "style": "HudVec",
+            "text": (
+                rf"{{\an7\pos({x0},{y0})\p1\c&H1C1108&\1a&H28&\3c&H68482E&\3a&H20&\bord{max(1.0, round(1.4 * sc, 1))}\shad0}}"
+                f"{poly_card}"
+                r"{\p0}"
+            ),
+        })
+
+        if has_rank:
+            poly_crest = f"m {slant} 0 l {crest_w + slant} 0 l {crest_w} {card_h} l 0 {card_h}"
+            events.append({
+                "layer": 2,
+                "start": b_st,
+                "end": b_en,
+                "style": "HudVec",
+                "text": (
+                    rf"{{\an7\pos({x0},{y0})\p1\c{r_pal['fill']}\1a&H0C&\3c{r_pal['border']}\bord{max(1.0, round(1.5 * sc, 1))}\shad0}}"
+                    f"{poly_crest}"
+                    r"{\p0}"
+                ),
+            })
+            cx = x0 + (crest_w + slant) // 2
+            events.append({
+                "layer": 3,
+                "start": b_st,
+                "end": b_en,
+                "style": "HudTxt",
+                "text": (
+                    rf"{{\an5\pos({cx + px(2)},{y0 + px(16)})\fs{px(10.5)}\c{r_pal['sub']}\bord0\shad0}}RANK · 段位"
+                ),
+            })
+            r_fs = px(19.5) if _visual_text_units(rank_txt) <= 6.3 else px(16.5)
+            events.append({
+                "layer": 3,
+                "start": b_st,
+                "end": b_en,
+                "style": "HudTxt",
+                "text": (
+                    rf"{{\an5\pos({cx - px(1)},{y0 + px(43)})\fs{r_fs}\c{r_pal['txt']}\bord0\shad0}}"
+                    f"{r_pal['icon']} {rank_esc}"
+                ),
+            })
+        else:
+            poly_spine = f"m {slant} 0 l {slant + px(7)} 0 l {px(7)} {card_h} l 0 {card_h}"
+            events.append({
+                "layer": 2,
+                "start": b_st,
+                "end": b_en,
+                "style": "HudVec",
+                "text": rf"{{\an7\pos({x0},{y0})\p1\c&H00B8FF&\1a&H08&\bord0\shad0}}{poly_spine}{{\p0}}",
+            })
+
+        tx = x0 + crest_w + px(15)
+        pistol_ass = rf"{{\c&H58D4FF&\fs{px(15.5)}}} · 手枪局" if blk["is_pistol"] else ""
+        events.append({
+            "layer": 3,
+            "start": b_st,
+            "end": b_en,
+            "style": "HudTxt",
+            "text": (
+                rf"{{\an4\pos({tx + px(3)},{y0 + px(21)})\fs{px(20)}\bord{round(1.6 * sc, 1)}\shad{round(1.0 * sc, 1)}}}"
+                rf"{{\c&H00C2FF&}}ROUND {r_num:02d}{pistol_ass}"
+                rf"{{\c&H7A6450&}}  |  {{\c&HFFFFFF&}}{owner_esc}"
+            ),
+        })
+
+        prev_r = blocks[b_idx - 1]["round_num"] if b_idx > 0 else -1
+        if b_idx == 0 or r_num != prev_r:
+            pop_end = min(b_en, b_st + 1.38)
+            if pop_end - b_st >= 0.35:
+                pop_w = px(214)
+                pop_h = px(26)
+                pop_sk = px(7)
+                pop_x = x0 + card_w - pop_w + px(6)
+                pop_y = (y0 - pop_h - px(6)) if hud_corner != "top_right" else (y0 + card_h + px(6))
+                poly_pop = f"m {pop_sk} 0 l {pop_w + pop_sk} 0 l {pop_w} {pop_h} l 0 {pop_h}"
+                pop_lbl = f"▶ 开篇回合 · 第 {r_num:02d} 回合" if b_idx == 0 else f"⚡ 切换回合 · 第 {r_num:02d} 回合"
+                events.append({
+                    "layer": 4,
+                    "start": b_st,
+                    "end": pop_end,
+                    "style": "HudVec",
+                    "text": (
+                        rf"{{\an7\move({pop_x + px(24)},{pop_y},{pop_x},{pop_y},0,160)\fad(40,260)"
+                        rf"\p1\c&H00B8FF&\1a&H0A&\3c&H78E6FF&\bord1\shad0}}{poly_pop}{{\p0}}"
+                    ),
+                })
+                events.append({
+                    "layer": 5,
+                    "start": b_st,
+                    "end": pop_end,
+                    "style": "HudTxt",
+                    "text": (
+                        rf"{{\an5\move({pop_x + pop_w // 2 + px(27)},{pop_y + pop_h // 2},"
+                        rf"{pop_x + pop_w // 2 + px(3)},{pop_y + pop_h // 2},0,160)\fad(40,260)"
+                        rf"\fs{px(14.5)}\c&H100B06&\bord0\shad0}}{pop_lbl}"
+                    ),
+                })
+
+        sub_spans: list[tuple[float, float, str, str]] = []
+        for item in blk["items"]:
+            seg_i: EditSegmentSpec = item["spec"]
+            ist = max(b_st, float(item["start"]))
+            ien = min(b_en, float(item["end"]))
+            if ien - ist < 0.08:
+                continue
+
+            base_tier_esc = _esc_ass_text(getattr(seg_i, "round_tier_tag", "") or blk["tier_tag"] or "高光时刻")
+            if seg_i.kind == "ENEMY":
+                v_nm = _esc_ass_text((getattr(seg_i, "victim_name", "") or "对手")[:12])
+                sub_spans.append((ist, ien, rf"{{\c&H5858FF&}}👁 敌方视角  ·  {v_nm}", "&H4236F4&"))
+            elif seg_i.kind == "DUEL_3P":
+                sub_spans.append((ist, ien, r"{\c&H3096FF&}⚔ 第三视角双人同框博弈", ""))
+            elif seg_i.kind == "CAM_BRIDGE_ORBIT":
+                sub_spans.append((ist, ien, rf"{{\c&HFFD455&}}🌐 {base_tier_esc}", ""))
+            else:
+                ffs = item.get("fast_forwards") or []
+                cur_s = ist
+                for ff0, ff1, ff_spd in ffs:
+                    g0 = max(cur_s, min(ien, ff0))
+                    g1 = max(g0, min(ien, ff1))
+                    if g1 - g0 >= 0.16:
+                        if g0 - cur_s >= 0.08:
+                            sub_spans.append((cur_s, g0, rf"{{\c&HE2C886&}}◆ {base_tier_esc}", ""))
+                        sub_spans.append((
+                            g0,
+                            g1,
+                            rf"{{\c&H00E0FF&}}⏩ 同局转点快进  {ff_spd:.1f}x",
+                            "&HFFE000&",
+                        ))
+                        cur_s = g1
+                if ien - cur_s >= 0.08:
+                    sub_spans.append((cur_s, ien, rf"{{\c&HE2C886&}}◆ {base_tier_esc}", ""))
+
+        merged_subs: list[list] = []
+        for s0, s1, stxt, bar_col in sub_spans:
+            if merged_subs and merged_subs[-1][2] == stxt and abs(s0 - merged_subs[-1][1]) <= 0.12:
+                merged_subs[-1][1] = s1
+            else:
+                merged_subs.append([s0, s1, stxt, bar_col])
+
+        for s0, s1, stxt, bar_col in merged_subs:
+            if s1 - s0 < 0.08:
+                continue
+            events.append({
+                "layer": 3,
+                "start": s0,
+                "end": s1,
+                "style": "HudTxt",
+                "text": (
+                    rf"{{\an4\pos({tx},{y0 + px(46)})\fs{px(15)}\bord{round(1.4 * sc, 1)}\shad{round(0.8 * sc, 1)}}}{stxt}"
+                ),
+            })
+            if bar_col:
+                bar_h = px(3)
+                poly_bar = f"m 0 0 l {info_w} 0 l {info_w} {bar_h} l 0 {bar_h}"
+                events.append({
+                    "layer": 4,
+                    "start": s0,
+                    "end": s1,
+                    "style": "HudVec",
+                    "text": rf"{{\an7\pos({x0 + crest_w},{y0 + card_h - bar_h})\p1\c{bar_col}\1a&H10&\bord0\shad0}}{poly_bar}{{\p0}}",
+                })
+
+    return events
+
+
 def write_ass_overlay(ass_path: Path, events: list[dict], total_dur: float, play_w: int, play_h: int):
     """Generates dynamic PlayResX/PlayResY ASS HUD proportionally scaled to native game resolution."""
     sc = play_h / 1080.0
@@ -300,11 +586,13 @@ def write_ass_overlay(ass_path: Path, events: list[dict], total_dur: float, play
 ScriptType: v4.00+
 PlayResX: {play_w}
 PlayResY: {play_h}
-WrapStyle: 0
+WrapStyle: 2
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: HudVec,Microsoft YaHei,{sz(20)},&H00FFFFFF,&H00FFFFFF,&H00583C26,&H00000000,0,0,0,0,100,100,0,0,1,{ol(1.4)},0,7,0,0,0,1
+Style: HudTxt,Microsoft YaHei,{sz(20)},&H00FFFFFF,&H0000FFFF,&H00120E0A,&H96000000,-1,0,0,0,100,100,0.8,0,1,{ol(1.6)},{ol(1.0)},7,0,0,0,1
 Style: PovPlayer,Microsoft YaHei,{sz(27)},&H00FFFFFF,&H0000FFFF,&H0014100C,&HA8000000,-1,0,0,0,100,100,1.0,0,1,{ol(2.4)},{ol(1.4)},7,{mg(34)},{mg(34)},{mg(22)},1
 Style: PovPlayerTag,Microsoft YaHei,{sz(19)},&H0055D4FF,&H0000FFFF,&H00101010,&HA8000000,-1,0,0,0,100,100,1.8,0,1,{ol(2.0)},{ol(1.2)},7,{mg(34)},{mg(34)},{mg(56)},1
 Style: PovEnemy,Microsoft YaHei,{sz(27)},&H00E8E8FF,&H000000FF,&H00101024,&HA8000000,-1,0,0,0,100,100,1.0,0,1,{ol(2.4)},{ol(1.4)},7,{mg(34)},{mg(34)},{mg(22)},1
@@ -508,33 +796,134 @@ def _compute_subclip_pieces(
     vid_dur: float,
     tickrate: float,
     extra_pre_sec: float = 0.0,
-) -> tuple[float, float, list[float], float | None, list[tuple[float, float, float, bool]]]:
+) -> tuple[float, float, list[float], float | None, list[tuple[float, float, float, float | None]]]:
     tick_shift = actual_take_start_tick - take_spec.start_tick
     t_in = max(0.0, (seg.t_in_ticks_from_take_start - tick_shift) / tickrate - extra_pre_sec)
     t_out = max(t_in + 0.30, min(vid_dur, (seg.t_out_ticks_from_take_start - tick_shift) / tickrate))
     t_in = min(t_in, max(0.0, t_out - 0.28))
 
-    impacts_abs = [
+    raw_imps = sorted(
         max(t_in, min(t_out, (imp_t - tick_shift) / tickrate))
         for imp_t in seg.impact_ticks_from_take_start
-    ]
+    )
+    impacts_abs: list[float] = []
+    for imp_v in raw_imps:
+        if not impacts_abs or (imp_v - impacts_abs[-1]) >= 0.08:
+            impacts_abs.append(imp_v)
     primary_imp_abs = impacts_abs[-1] if impacts_abs else None
 
-    pieces: list[tuple[float, float, float, bool]] = []
+    do_timewarp = bool(getattr(seg, "enable_timewarp_bridge", True)) and (seg.kind in ("PLAYER", "PLAYER_FINALE"))
+
+    if seg.kind in ("PLAYER", "PLAYER_FINALE") and impacts_abs:
+        raw_pieces: list[tuple[float, float, float, float | None]] = []
+
+        def _append_piece(a0: float, a1: float, sp: float, fl_imp: float | None = None):
+            if a1 - a0 <= 1e-3:
+                return
+            if (
+                raw_pieces
+                and fl_imp is None
+                and raw_pieces[-1][3] is None
+                and abs(raw_pieces[-1][2] - sp) < 1e-3
+                and abs(a0 - raw_pieces[-1][1]) < 1e-3
+            ):
+                prev0, _, prev_sp, _ = raw_pieces[-1]
+                raw_pieces[-1] = (prev0, a1, prev_sp, None)
+            else:
+                raw_pieces.append((a0, a1, sp, fl_imp))
+
+        def _emit_gap(g0: float, g1: float):
+            gap_d = g1 - g0
+            if gap_d <= 1e-3:
+                return
+            if do_timewarp and gap_d >= 1.38:
+                target_scr = min(2.15, max(0.95, 0.72 + 0.24 * math.sqrt(gap_d)))
+                if gap_d >= 2.30:
+                    ramp_raw = min(0.34, gap_d * 0.16)
+                    ramp_spd = 1.95
+                    mid_raw = gap_d - 2.0 * ramp_raw
+                    rem_scr = max(0.55, target_scr - 2.0 * (ramp_raw / ramp_spd))
+                    cruise_spd = round(min(8.5, max(2.25, mid_raw / rem_scr)), 2)
+                    _append_piece(g0, g0 + ramp_raw, ramp_spd, None)
+                    _append_piece(g0 + ramp_raw, g1 - ramp_raw, cruise_spd, None)
+                    _append_piece(g1 - ramp_raw, g1, ramp_spd, None)
+                else:
+                    cruise_spd = round(min(6.0, max(2.05, gap_d / target_scr)), 2)
+                    _append_piece(g0, g1, cruise_spd, None)
+            else:
+                _append_piece(g0, g1, 1.0, None)
+
+        cur = t_in
+        m_imp = len(impacts_abs)
+        for j, imp_t in enumerate(impacts_abs):
+            is_last_imp = j == (m_imp - 1)
+            pre_1x_lead = 1.48 if j > 0 else 2.40
+            want_1x_start = max(cur, imp_t - pre_1x_lead)
+            if want_1x_start - cur >= 1.38:
+                _emit_gap(cur, want_1x_start)
+                cur = want_1x_start
+
+            used_slowmo = False
+            if seg.slowmo_window is not None:
+                pre_w, post_w, base_spd = seg.slowmo_window
+                if is_last_imp:
+                    use_pre, use_post, use_spd = pre_w, post_w, base_spd
+                elif (impacts_abs[j + 1] - imp_t) >= 0.85 and abs(base_spd - 1.0) > 0.04:
+                    use_pre = pre_w * 0.85
+                    use_post = post_w * 0.78
+                    use_spd = min(0.92, base_spd + 0.12)
+                else:
+                    use_pre, use_post, use_spd = 0.0, 0.0, 1.0
+
+                s0 = max(cur, imp_t - use_pre)
+                max_s1 = t_out if is_last_imp else min(t_out, 0.5 * (imp_t + impacts_abs[j + 1]))
+                s1 = min(max_s1, imp_t + use_post)
+                if s1 - s0 >= 0.10 and abs(use_spd - 1.0) > 0.03:
+                    if s0 - cur >= 0.05:
+                        _append_piece(cur, s0, 1.0, None)
+                    _append_piece(s0, s1, use_spd, imp_t)
+                    cur = s1
+                    used_slowmo = True
+
+            if not used_slowmo:
+                flash_end = min(t_out, max(cur + 0.08, imp_t + 0.24))
+                if not is_last_imp:
+                    flash_end = min(flash_end, 0.5 * (imp_t + impacts_abs[j + 1]))
+                if flash_end - cur >= 0.04:
+                    _append_piece(cur, flash_end, 1.0, imp_t)
+                    cur = flash_end
+
+            post_hold_lim = t_out if is_last_imp else min(t_out, impacts_abs[j + 1] - 0.10)
+            hold_end = min(post_hold_lim, max(cur, imp_t + 0.78))
+            if hold_end - cur >= 0.05:
+                _append_piece(cur, hold_end, 1.0, None)
+                cur = hold_end
+
+        if t_out - cur >= 0.04:
+            if do_timewarp and seg.kind != "PLAYER_FINALE" and (t_out - cur) >= 2.10:
+                _emit_gap(cur, t_out - 0.24)
+                _append_piece(t_out - 0.24, t_out, 1.0, None)
+            else:
+                _append_piece(cur, t_out, 1.0, None)
+
+        if raw_pieces:
+            return t_in, t_out, impacts_abs, primary_imp_abs, raw_pieces
+
+    pieces: list[tuple[float, float, float, float | None]] = []
     if primary_imp_abs is not None and seg.slowmo_window is not None:
         pre_w, post_w, spd = seg.slowmo_window
         s0 = max(t_in, primary_imp_abs - pre_w)
         s1 = min(t_out, primary_imp_abs + post_w)
         if s1 - s0 >= 0.10 and abs(spd - 1.0) > 0.03:
             if s0 - t_in >= 0.08:
-                pieces.append((t_in, s0, 1.0, False))
-            pieces.append((s0, s1, spd, True))
+                pieces.append((t_in, s0, 1.0, None))
+            pieces.append((s0, s1, spd, primary_imp_abs))
             if t_out - s1 >= 0.08:
-                pieces.append((s1, t_out, 1.0, False))
+                pieces.append((s1, t_out, 1.0, None))
 
     if not pieces:
         uni_spd = max(0.25, min(1.5, float(getattr(seg, "uniform_speed", 1.0))))
-        pieces = [(t_in, t_out, uni_spd, primary_imp_abs is not None)]
+        pieces = [(t_in, t_out, uni_spd, primary_imp_abs)]
     return t_in, t_out, impacts_abs, primary_imp_abs, pieces
 
 
@@ -546,6 +935,7 @@ def _subclip_cache_key(
     extra_pre_sec: float,
 ) -> str:
     payload = {
+        "v": "2.2.1",
         "take": seg.take_name,
         "act_st": int(actual_take_start_tick),
         "kind": seg.kind,
@@ -554,6 +944,7 @@ def _subclip_cache_key(
         "imp": list(seg.impact_ticks_from_take_start),
         "sw": list(seg.slowmo_window) if seg.slowmo_window else None,
         "uspd": round(float(getattr(seg, "uniform_speed", 1.0)), 3),
+        "tw": bool(getattr(seg, "enable_timewarp_bridge", True)),
         "grade": getattr(seg, "color_grade_id", "classic_vivid"),
         "flash": round(float(getattr(seg, "impact_flash_boost", 0.13)), 3),
         "res": resolution_mode,
@@ -629,28 +1020,38 @@ def _render_subclip(
         )
 
     mapped_impacts: list[float] = []
+    raw_ff_spans: list[tuple[float, float, float]] = []
     acc_dur_est = 0.0
     vf_branches: list[str] = []
     af_branches: list[str] = []
 
-    for p0, p1, spd, do_flash in pieces:
+    for p0, p1, spd, flash_imp_t in pieces:
+        piece_out_dur = (p1 - p0) / spd
         for imp_a in impacts_abs:
             if p0 - 1e-3 <= imp_a <= p1 + 1e-3:
                 mapped_impacts.append(acc_dur_est + max(0.0, (imp_a - p0) / spd))
-        acc_dur_est += (p1 - p0) / spd
+        if spd >= 1.75:
+            raw_ff_spans.append((acc_dur_est, acc_dur_est + piece_out_dur, float(spd)))
+        acc_dur_est += piece_out_dur
 
         flash_expr = ""
-        if do_flash and primary_imp_abs is not None:
-            local_imp = max(0.0, (primary_imp_abs - p0) / spd)
+        if flash_imp_t is not None:
+            local_imp = max(0.0, (float(flash_imp_t) - p0) / spd)
             flash_expr = f",eq=brightness='{flash_amp:.3f}*exp(-14*max(0,t-{local_imp:.3f}))':eval=frame"
 
-        if abs(spd - 1.0) < 1e-3 and capture_fps >= 100:
+        if spd >= 1.75:
+            vf_b = (
+                f"trim=start={p0:.4f}:end={p1:.4f},setpts=(PTS-STARTPTS)/{spd:.4f},"
+                f"tmix=frames=3:weights='1 2 1',fps={OUT_FPS},"
+                f"{scale_vf},{grade}{flash_expr},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS"
+            )
+        elif abs(spd - 1.0) < 1e-3 and capture_fps >= 100:
             vf_b = (
                 f"trim=start={p0:.4f}:end={p1:.4f},setpts=PTS-STARTPTS,"
                 f"tmix=frames=2:weights='1 1',fps={OUT_FPS},"
                 f"{scale_vf},{grade}{flash_expr},format=yuv420p,settb=AVTB,setpts=PTS-STARTPTS"
             )
-        elif abs(spd - 1.0) >= 1e-3 and capture_fps < 100:
+        elif spd < 0.99 and capture_fps < 100:
             vf_b = (
                 f"trim=start={p0:.4f}:end={p1:.4f},setpts=(PTS-STARTPTS)/{spd:.4f},"
                 f"framerate=fps={OUT_FPS}:interp_start=15:interp_end=240:scene=8.2,"
@@ -665,6 +1066,20 @@ def _render_subclip(
 
         if abs(spd - 1.0) < 1e-3:
             af_b = f"atrim=start={p0:.4f}:end={p1:.4f},asetpts=PTS-STARTPTS,aresample={SR},pan=stereo|c0=c0|c1=c1"
+        elif spd > 1.05:
+            rem_s = float(spd)
+            at_parts: list[str] = []
+            while rem_s > 2.0:
+                at_parts.append("atempo=2.0")
+                rem_s /= 2.0
+            if abs(rem_s - 1.0) > 0.01:
+                at_parts.append(f"atempo={max(0.5, rem_s):.4f}")
+            at_chain = (",".join(at_parts) + ",") if at_parts else ""
+            ff_vol = ",volume=0.28" if spd >= 1.75 else ""
+            af_b = (
+                f"atrim=start={p0:.4f}:end={p1:.4f},asetpts=PTS-STARTPTS,"
+                f"aresample={SR},{at_chain}pan=stereo|c0=c0|c1=c1{ff_vol}"
+            )
         else:
             af_b = (
                 f"atrim=start={p0:.4f}:end={p1:.4f},asetpts=PTS-STARTPTS,"
@@ -735,6 +1150,14 @@ def _render_subclip(
         if not dedup_imp or abs(mi - dedup_imp[-1]) > 0.08:
             dedup_imp.append(mi)
 
+    merged_ffs: list[tuple[float, float, float]] = []
+    for f0, f1, fspd in raw_ff_spans:
+        if merged_ffs and (f0 - merged_ffs[-1][1]) <= 0.06:
+            p_f0, _, p_max = merged_ffs[-1]
+            merged_ffs[-1] = (p_f0, f1, max(p_max, fspd))
+        else:
+            merged_ffs.append((f0, f1, fspd))
+
     result_core = {
         "video": out_vid,
         "audio": out_wav,
@@ -742,6 +1165,7 @@ def _render_subclip(
         "height": out_h,
         "duration": actual_dur,
         "impacts_rel": dedup_imp,
+        "fast_forwards_rel": merged_ffs,
     }
     if shared_cache is not None:
         if cache_lock is not None:
@@ -828,6 +1252,8 @@ def compose_single_round(
     bgm_volume: float = 0.80,
     bgm_start_mode: str = "auto",
     bgm_start_sec: float = 0.0,
+    hud_corner: str = "bottom_right",
+    rank_settings: dict | None = None,
     log_cb: Callable[[str], None] | None = None,
     sub_progress_cb: Callable[[float, str], None] | None = None,
     task_scope_label: str = "",
@@ -989,6 +1415,7 @@ def compose_single_round(
             "start": s_start,
             "end": s_end,
             "impacts": [s_start + ir for ir in rc["impacts_rel"]],
+            "fast_forwards": [(s_start + f0, s_start + f1, fspd) for f0, f1, fspd in (rc.get("fast_forwards_rel") or [])],
             "tdur_out": tdur,
         })
         if idx < len(rendered_clean) - 1:
@@ -1051,138 +1478,18 @@ def compose_single_round(
             else:
                 impact_times.append((imp_g, 1.15))
 
-        st = item["start"] + 0.06
-        en = item["end"] - 0.08
-        if seg.kind == "MVP_SHOWCASE":
-            ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(200,220)}" + seg.pov_title})
-        elif seg.kind in ("CAM_INTRO", "CAM_GLOBAL_DROP", "CAM_OTS_INTRO"):
-            ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(180,150)}" + seg.pov_title})
-            if seg.hero_title:
-                ass_events.append({
-                    "start": item["start"] + 0.18,
-                    "end": en,
-                    "style": "HeroTitle",
-                    "layer": 2,
-                    "text": r"{\fad(240,200)}" + seg.hero_title,
-                })
-            if seg.hero_sub:
-                ass_events.append({
-                    "start": item["start"] + 0.30,
-                    "end": en,
-                    "style": "HeroSub",
-                    "layer": 2,
-                    "text": r"{\fad(260,200)}" + seg.hero_sub,
-                })
-        elif seg.kind == "CAM_GLOBAL_OVERVIEW":
-            ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(150,150)}" + seg.pov_title})
-        elif seg.kind == "DUEL_3P":
-            ass_events.append({"start": st, "end": en, "style": "PovPlayer", "text": r"{\fad(110,110)}" + seg.pov_title})
-            if seg.pov_sub:
-                ass_events.append({
-                    "start": st,
-                    "end": en,
-                    "style": "PovPlayerTag",
-                    "text": r"{\fad(110,110)}★ THIRD-PERSON DUEL  " + seg.pov_sub,
-                })
-            imp_anchor = item["impacts"][-1] if item["impacts"] else (item["start"] + 0.5)
-            if seg.kill_banner:
-                ass_events.append({
-                    "start": imp_anchor,
-                    "end": max(imp_anchor + 0.78, en),
-                    "style": "KillStamp",
-                    "layer": 3,
-                    "text": r"{\fad(40,200)\fscx126\fscy126\t(0,95,\fscx100\fscy100)}" + seg.kill_banner,
-                })
-            if seg.hero_title:
-                ass_events.append({
-                    "start": imp_anchor + 0.38,
-                    "end": max(imp_anchor + 1.0, en),
-                    "style": "HeroTitle",
-                    "layer": 3,
-                    "text": r"{\fad(200,360)}" + seg.hero_title,
-                })
-        elif seg.kind == "CAM_BRIDGE_ORBIT":
-            seg_d = max(1.0, item["end"] - item["start"])
-            mid_t = item["start"] + seg_d * 0.44
-            ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(160,160)}" + seg.pov_title})
-            if seg.hero_title:
-                ass_events.append({
-                    "start": mid_t,
-                    "end": en,
-                    "style": "HeroTitle",
-                    "layer": 2,
-                    "text": r"{\fad(220,180)}" + seg.hero_title,
-                })
-            if seg.hero_sub:
-                ass_events.append({
-                    "start": mid_t + 0.12,
-                    "end": en,
-                    "style": "HeroSub",
-                    "layer": 2,
-                    "text": r"{\fad(220,180)}" + seg.hero_sub,
-                })
-        elif seg.kind == "CAM_OUTRO":
-            sub_end = max(st + 0.6, item["end"] - 0.85)
-            ass_events.append({"start": st, "end": sub_end, "style": "PovCam", "text": r"{\fad(180,350)}" + seg.pov_title})
-            if seg.hero_title:
-                ass_events.append({
-                    "start": item["start"] + 0.12,
-                    "end": sub_end,
-                    "style": "HeroTitle",
-                    "layer": 2,
-                    "text": r"{\fad(200,420)}" + seg.hero_title,
-                })
-            if seg.hero_sub:
-                ass_events.append({
-                    "start": item["start"] + 0.22,
-                    "end": sub_end,
-                    "style": "HeroSub",
-                    "layer": 2,
-                    "text": r"{\fad(220,420)}" + seg.hero_sub,
-                })
-        elif seg.kind in ("CLUTCH_CAM", "CAM_FLYTHROUGH"):
-            ass_events.append({"start": st, "end": en, "style": "PovCam", "text": r"{\fad(140,140)}" + seg.pov_title})
-            if seg.danger_alert:
-                ass_events.append({
-                    "start": item["start"] + 0.18,
-                    "end": en,
-                    "style": "DangerAlert",
-                    "layer": 3,
-                    "text": r"{\fad(150,170)}" + seg.danger_alert,
-                })
-        elif seg.kind == "ENEMY":
-            ass_events.append({"start": st, "end": en, "style": "PovEnemy", "text": r"{\fad(110,110)}" + seg.pov_title})
-            ass_events.append({
-                "start": st,
-                "end": en,
-                "style": "PovEnemyTag",
-                "text": r"{\fad(110,110)}⚠ ENEMY POV  " + seg.pov_sub,
-            })
-        else:
-            ass_events.append({"start": st, "end": en, "style": "PovPlayer", "text": r"{\fad(110,110)}" + seg.pov_title})
-            ass_events.append({
-                "start": st,
-                "end": en,
-                "style": "PovPlayerTag",
-                "text": r"{\fad(110,110)}★ PLAYER POV  " + seg.pov_sub,
-            })
-            imp_anchor = item["impacts"][-1] if item["impacts"] else (item["start"] + 0.5)
-            if seg.kill_banner:
-                ass_events.append({
-                    "start": imp_anchor,
-                    "end": max(imp_anchor + 0.80, en),
-                    "style": "HeroSub" if seg.kind == "PLAYER_FINALE" else "KillStamp",
-                    "layer": 3,
-                    "text": r"{\fad(40,200)\fscx128\fscy128\t(0,95,\fscx100\fscy100)}" + seg.kill_banner,
-                })
-            if seg.hero_title:
-                ass_events.append({
-                    "start": imp_anchor + 0.42 if seg.kind == "PLAYER_FINALE" else st,
-                    "end": max(imp_anchor + 1.05, en) if seg.kind == "PLAYER_FINALE" else min(en, st + 1.8),
-                    "style": "HeroTitle",
-                    "layer": 3,
-                    "text": r"{\fad(200,380)}" + seg.hero_title,
-                })
+        for ff_g0, ff_g1, _ in item.get("fast_forwards") or []:
+            if ff_g1 - ff_g0 >= 0.25:
+                flythrough_ranges.append((ff_g0, ff_g1))
+
+    ass_events = _build_broadcast_corner_ass_events(
+        timeline=timeline,
+        total_dur=total_dur,
+        play_w=play_w,
+        play_h=play_h,
+        hud_corner=hud_corner,
+        rank_settings=rank_settings,
+    )
 
     game_master = game_master[: int(total_dur * SR)]
 
@@ -1475,12 +1782,16 @@ def build_master_collection_plan(
                 min_ticks = prev_last.t_in_ticks_from_take_start + int(round(0.55 * prev_tr))
                 tight_out = min(tight_out, max(min_ticks, cap_ticks))
 
-            if inter_node_mode == "whip_cut":
-                cut_code = "whip_blur_left" if (idx % 2 == 1) else "whip_blur_right"
+            same_round = plans[idx].highlight.round_num == plans[idx - 1].highlight.round_num
+            if same_round:
+                cut_code = "hblur"
                 cut_dur = 0.12
+            elif inter_node_mode == "whip_cut":
+                cut_code = "whip_blur_left" if (idx % 2 == 1) else "whip_blur_right"
+                cut_dur = 0.14
             else:
                 cut_code = "fadewhite"
-                cut_dur = 0.12
+                cut_dur = 0.14
 
             master_segs[-1] = replace(
                 prev_last,
@@ -1536,6 +1847,8 @@ def compose_export_pipeline(
     bgm_volume: float = 0.80,
     bgm_start_mode: str = "auto",
     bgm_start_sec: float = 0.0,
+    hud_corner: str = "bottom_right",
+    rank_settings: dict | None = None,
     auto_clean: bool = True,
     log_cb: Callable[[str], None] | None = None,
     progress_cb: Callable[[float, str], None] | None = None,
@@ -1611,6 +1924,8 @@ def compose_export_pipeline(
                 bgm_volume=bgm_volume,
                 bgm_start_mode=bgm_start_mode,
                 bgm_start_sec=bgm_start_sec,
+                hud_corner=hud_corner,
+                rank_settings=rank_settings,
                 log_cb=log_cb,
                 sub_progress_cb=(
                     (lambda f, msg, rs=r_start, rw=r_width: progress_cb(rs + f * rw, msg))
@@ -1662,6 +1977,8 @@ def compose_export_pipeline(
             bgm_volume=bgm_volume,
             bgm_start_mode=bgm_start_mode,
             bgm_start_sec=bgm_start_sec,
+            hud_corner=hud_corner,
+            rank_settings=rank_settings,
             log_cb=log_cb,
             sub_progress_cb=(
                 (lambda f, msg, mb=merge_base, ms=merge_span: progress_cb(mb + f * ms, msg))

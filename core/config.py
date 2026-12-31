@@ -391,6 +391,11 @@ DEFAULT_SETTINGS = {
     "bgm_volume": 0.80,
     "bgm_start_mode": "auto",                   # "auto" | "from_zero" | "manual"
     "bgm_start_sec": 0.0,
+    "hud_corner": "bottom_right",               # "bottom_right" | "top_right" | "off"
+    "rank_badge_mode": "auto",                  # "auto" | "manual" | "off"
+    "rank_platform": "pw",                      # "pw" | "5e" | "official"
+    "rank_prefix": "",                          # "" | "精英" | "巅峰" | "大师" | "战神" | "魔王"
+    "rank_tier": "C+",                          # e.g. "C", "C+", "B+", "A+", "S", "2200+", "小老鹰 LE", "none"
     "capture_fps": 60,                          # 60 (smooth real-time) or 120 (supersampled)
     "output_crf": 16,
     "auto_clean_cache": True,

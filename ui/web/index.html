@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="studio-token" content="__STUDIO_SESSION_TOKEN__" />
-  <title>CS2 高光自动剪辑器 v2.2 // DIRECTOR STUDIO · 节点闪切 · 自由排片调序 · 全片连贯配乐工作台</title>
+  <title>CS2 高光自动剪辑器 v2.2.1 // DIRECTOR STUDIO · 同局倍速连贯 · 极简回合段位角标 · 全片连贯配乐</title>
   <link rel="icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -18,7 +18,7 @@
       <div class="brand-cluster">
         <span class="brand-reticle">⌖</span>
         <h1 class="brand-title">CS2 高光自动剪辑器</h1>
-        <span class="ver-pill">DIRECTOR v2.2</span>
+        <span class="ver-pill">DIRECTOR v2.2.1</span>
         <span class="patch-pill" id="lblClientPatch">CS2 · 官匹 / 5E / 完美</span>
         <span class="active-style-pill" id="lblHeaderStyle">当前模板: 加载中...</span>
       </div>
@@ -120,11 +120,11 @@
         <div class="cards-scroll-viewport" id="cardsViewport">
           <div class="empty-placeholder" id="emptyPlaceholder">
             <div class="empty-emblem">⌖</div>
-            <div class="empty-heading">COUNTER-STRIKE 2 TACTICAL NODE ANALYZER v2.1</div>
+            <div class="empty-heading">COUNTER-STRIKE 2 TACTICAL NODE ANALYZER v2.2.1</div>
             <p class="empty-desc">
               点击上方 <b>「📂 选择文件」</b> 或 <b>「⚡ 载入最新对局」</b><br />
-              3~5 秒自动解析整场 <b>1K ~ 5K 全档位节点</b> 与 <b>「🎯 预瞄秒杀 / 搜点突破 / 首杀破点」</b><br />
-              每张卡片右侧均可独立勾选 <b>「👁 必带受害者视角」</b>，窗口任意拖拽缩放全程 GPU 满帧零卡顿
+              自动解析整场 <b>1K ~ 5K 全档位节点</b>、<b>「🎯 预瞄搜点突破」</b> 与 <b>官匹内置段位（完美/5E支持固定格式段位角标）</b><br />
+              支持 <b>同回合内倍速快进一镜连贯</b>、<b>跨回合极速闪切 + 右下角极简回合/段位角标</b> 与 <b>全片连贯配乐选段</b>
             </p>
           </div>
         </div>
@@ -134,13 +134,13 @@
       <aside class="right-studio glass-panel">
         <div class="panel-head">
           <h2 class="panel-title gold-text">🎬 战术导演工作台</h2>
-          <span class="panel-sub-muted">7大模板 · 自由机位组合 · 免版权战歌</span>
+          <span class="panel-sub-muted">7大模板 · 极简段位角标 · 免版权战歌</span>
         </div>
 
         <nav class="studio-tabs" id="studioTabs">
           <button class="studio-tab active" data-tab="tabStyle">🎬 风格与镜头</button>
           <button class="studio-tab" data-tab="tabMusic">🎵 配乐与搜歌</button>
-          <button class="studio-tab" data-tab="tabExport">⚙ 导出与路径</button>
+          <button class="studio-tab" data-tab="tabExport">🎖️ 角标·导出</button>
         </nav>
 
         <div class="studio-tab-body">
@@ -287,10 +287,44 @@
             </div>
           </div>
 
-          <!-- TAB 3: Export & Paths -->
+          <!-- TAB 3: Export, Corner Rank HUD & Paths -->
           <div class="tab-pane" id="tabExport">
             <div class="studio-card">
-              <div class="studio-card-title">1. 导出合集模式、全屏 4:3 拉伸画幅 & 录制帧率</div>
+              <div class="studio-card-title">1. 极简回合角标位置 &amp; 对局段位徽章（官匹自动识别 · 完美/5E下拉选定）</div>
+
+              <div class="form-col">
+                <label for="selHudCorner">画面回合/段位角标位置（已去除画面中间冗余解说字）</label>
+                <select id="selHudCorner" class="tactical-select"></select>
+              </div>
+
+              <div class="form-col">
+                <label for="selRankMode">对局段位徽章策略</label>
+                <select id="selRankMode" class="tactical-select">
+                  <option value="auto">✨ 自动识别优先 (官匹从Demo自动提取 · 完美/5E套用下方所选)</option>
+                  <option value="manual">🎖️ 强制使用下方所选段位 (覆盖所有平台)</option>
+                  <option value="off">🚫 不显示段位徽章 (仅保留回合与玩家ID角标)</option>
+                </select>
+              </div>
+
+              <div class="rank-selector-box" id="tabRankSelectorBox">
+                <div class="rank-dropdowns-grid">
+                  <select id="selRankPlatform" class="tactical-select input-sm" title="选择平台段位体系">
+                    <option value="pw">完美世界平台</option>
+                    <option value="5e">5E 对战平台</option>
+                    <option value="official">官匹 / 优先</option>
+                  </select>
+                  <select id="selRankPrefix" class="tactical-select input-sm" title="选择段位前缀（如无前缀、精英、巅峰）"></select>
+                  <select id="selRankTier" class="tactical-select input-sm" title="选择具体段位（如 C、C+、B+、A+、S）"></select>
+                </div>
+                <div class="rank-live-preview-row">
+                  <span class="muted-xs" id="lblAutoRankHint">角标实机预览:</span>
+                  <div class="hud-mini-preview" id="tabHudMiniPreview"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="studio-card">
+              <div class="studio-card-title">2. 导出合集模式、全屏 4:3 拉伸画幅 &amp; 录制帧率</div>
 
               <div class="form-col">
                 <label for="selExportMode">成片输出方式</label>
@@ -316,7 +350,7 @@
             </div>
 
             <div class="studio-card">
-              <div class="studio-card-title">2. 游戏客户端与成品输出目录（支持任意盘符与中文目录）</div>
+              <div class="studio-card-title">3. 游戏客户端与成品输出目录（支持任意盘符与中文目录）</div>
 
               <div class="form-col">
                 <label for="inpCs2Root">CS2 游戏根目录（含 game\bin\win64\cs2.exe）</label>
@@ -468,14 +502,14 @@
       </div>
 
       <div class="modal-body sb-modal-body">
-        <!-- Quick Transition & Export Mode Bar -->
+        <!-- Quick Transition, Export Mode & Corner Rank Badge Bar -->
         <div class="sb-quick-config-bar">
           <div class="sb-qcfg-group">
-            <span class="sb-qcfg-label">⚡ 节点间切换方式:</span>
+            <span class="sb-qcfg-label">⚡ 跨回合切换:</span>
             <div class="seg-radio-group seg-3col" id="sbInterModeGroup">
-              <button class="seg-btn active" data-imode="flash_cut">⚡ 高能闪切 (流畅推荐)</button>
-              <button class="seg-btn" data-imode="whip_cut">💨 动模甩切 (无闪白)</button>
-              <button class="seg-btn" data-imode="bridge_3d">🌐 3D 移步换境</button>
+              <button class="seg-btn active" data-imode="flash_cut">⚡ 高能闪切 (推荐)</button>
+              <button class="seg-btn" data-imode="whip_cut">💨 动模甩切</button>
+              <button class="seg-btn" data-imode="bridge_3d">🌐 3D移步换境</button>
             </div>
           </div>
           <div class="sb-qcfg-group sb-qcfg-export">
@@ -485,6 +519,31 @@
               <option value="both">同时输出 (连贯总片 MP4 + 独立单段 MP4)</option>
               <option value="split">仅分视频独立导出 (每段一个 MP4)</option>
             </select>
+          </div>
+        </div>
+
+        <!-- Corner HUD & Fixed-Format Rank Badge Quick Selector Bar -->
+        <div class="sb-rank-bar">
+          <div class="sb-rank-left">
+            <span class="sb-qcfg-label">🎖️ 角标与段位:</span>
+            <select id="selSbHudCorner" class="tactical-select input-sm sb-w-corner" title="角标位置"></select>
+            <select id="selSbRankMode" class="tactical-select input-sm sb-w-rmode" title="段位显示开关">
+              <option value="auto">✨ 自动/启用段位</option>
+              <option value="manual">🎖️ 指定段位</option>
+              <option value="off">🚫 隐藏段位</option>
+            </select>
+            <div class="sb-rank-selects" id="sbRankSelectsWrap">
+              <select id="selSbRankPlatform" class="tactical-select input-sm sb-w-plat">
+                <option value="pw">完美平台</option>
+                <option value="5e">5E平台</option>
+                <option value="official">官匹/优先</option>
+              </select>
+              <select id="selSbRankPrefix" class="tactical-select input-sm sb-w-pref"></select>
+              <select id="selSbRankTier" class="tactical-select input-sm sb-w-tier"></select>
+            </div>
+          </div>
+          <div class="sb-rank-right">
+            <div class="hud-mini-preview" id="sbHudMiniPreview"></div>
           </div>
         </div>
 
