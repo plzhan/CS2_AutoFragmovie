@@ -48,7 +48,7 @@ from core.config import (
     load_settings,
     save_settings,
 )
-from core.demo_analyzer import MatchAnalysis, MultiKillHighlight, analyze_demo
+from core.demo_analyzer import MatchAnalysis, MultiKillHighlight, analyze_demo, extract_to_dem
 from core.hlae_runner import run_hlae_batch_capture
 from core.music_search import (
     OnlineTrack,
@@ -554,8 +554,12 @@ class StudioStateController:
             raise RuntimeError("当前仍有录制或剪辑任务正在执行，请等待任务完成后再清理临时缓存。")
         self.previewer.stop()
         self.previewing_track_id = ""
-        clean_temp_cache(keep_extracted_dem=False)
-        self.append_log(f"🧹 已清空 {CACHE_DIR} 下的所有临时解压与中间录制缓存（音乐素材库与成品保留）。")
+        active_dem = self.analysis.dem_path if (self.analysis and self.analysis.dem_path) else None
+        clean_temp_cache(keep_extracted_dem=False, preserve_dem_path=active_dem)
+        if active_dem and active_dem.exists():
+            self.append_log(f"🧹 已清空中间录制与历史缓存（已自动保留当前载入对局 {active_dem.name} 以供直接启动 CS2）。")
+        else:
+            self.append_log(f"🧹 已清空 {CACHE_DIR} 下的所有临时解压与中间录制缓存（音乐素材库与成品保留）。")
         return {"disk": self.get_disk_payload()}
 
     def find_latest_demo(self) -> dict[str, Any]:
@@ -867,6 +871,10 @@ class StudioStateController:
                     master_prev = build_master_collection_plan(plans, inter_bridges, inter_node_mode=inter_mode)
                     req_takes = {s.take_name for s in master_prev.segments}
 
+                if not analysis_ref.dem_path.exists() and analysis_ref.source_path and analysis_ref.source_path.exists():
+                    self.append_log(f"检测到解压缓存已被清理，正在从源录像包 {analysis_ref.source_path.name} 自动恢复 .dem 供 CS2 播放...")
+                    analysis_ref.dem_path = extract_to_dem(analysis_ref.source_path, log_cb=self.append_log)
+
                 self.set_stage(0.05, "阶段 1/2：正在以原生全屏 4:3 拉伸模式顺时序录制 CS2 多视角素材（请勿手动关闭游戏）...")
                 exact_ticks = run_hlae_batch_capture(
                     dem_path=analysis_ref.dem_path,
@@ -877,6 +885,7 @@ class StudioStateController:
                     resolution_mode=str(cfg.get("resolution_mode", "game_stretched_1080p")),
                     export_mode=str(cfg.get("export_mode", "both")),
                     required_take_names=req_takes,
+                    source_archive_path=analysis_ref.source_path,
                     log_cb=self.append_log,
                     progress_cb=lambda f, msg: self.set_stage(0.05 + f * 0.52, f"阶段 1/2 (CS2全屏内录): {msg}"),
                     cancel_event=self.cancel_event,

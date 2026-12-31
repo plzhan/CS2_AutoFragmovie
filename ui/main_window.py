@@ -1838,7 +1838,8 @@ class AutoFragmovieApp(ctk.CTk):
             return
         self.previewer.stop()
         self.btn_preview_music.configure(text="▶ 试听选中曲目", fg_color="#1E293B")
-        clean_temp_cache(keep_extracted_dem=False)
+        active_dem = self.analysis.dem_path if (self.analysis and self.analysis.dem_path) else None
+        clean_temp_cache(keep_extracted_dem=False, preserve_dem_path=active_dem)
         self.refresh_disk_meter()
         self._append_log(f"已清空 {APP_ROOT / 'cache'} 下的所有临时解压与中间录制缓存（音乐素材库与成品保留）。")
 
@@ -2457,6 +2458,7 @@ class AutoFragmovieApp(ctk.CTk):
                     capture_fps=cfg["capture_fps"],
                     resolution_mode=cfg["resolution_mode"],
                     export_mode=cfg["export_mode"],
+                    source_archive_path=self.analysis.source_path,
                     log_cb=self._append_log,
                     progress_cb=lambda f, msg: self._set_stage(0.05 + f * 0.53, f"阶段 1/2 (CS2全屏内录): {msg}"),
                     cancel_event=self.cancel_event,

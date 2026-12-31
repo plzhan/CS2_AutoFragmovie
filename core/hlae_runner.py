@@ -1533,6 +1533,7 @@ def run_hlae_batch_capture(
     resolution_mode: str = "game_stretched_1080p",
     export_mode: str = "both",
     required_take_names: set[str] | None = None,
+    source_archive_path: Path | None = None,
     log_cb: Callable[[str], None] | None = None,
     progress_cb: Callable[[float, str], None] | None = None,
     cancel_event: threading.Event | None = None,
@@ -1614,6 +1615,18 @@ def run_hlae_batch_capture(
     afx_errors: list[str] = []
 
     try:
+        if not dem_path.exists():
+            if source_archive_path is not None and source_archive_path.exists():
+                from .demo_analyzer import extract_to_dem
+
+                if log_cb:
+                    log_cb(f"检测到解压缓存 {dem_path.name} 已不在缓存目录，正在从源录像包 {source_archive_path.name} 自动重新提取 .dem 供 CS2 加载...")
+                dem_path = extract_to_dem(source_archive_path, log_cb=log_cb)
+            else:
+                raise FileNotFoundError(
+                    f"找不到待挂载至 CS2 的解压录像文件 ({dem_path})，请重新在顶部导入一次该 Demo 文件后再启动录制。"
+                )
+
         for f in (staged_dem, staged_cfg, console_log):
             if f.exists():
                 try:

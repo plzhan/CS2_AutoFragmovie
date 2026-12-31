@@ -469,12 +469,31 @@ def get_disk_usage_report() -> dict:
     }
 
 
-def clean_temp_cache(keep_extracted_dem: bool = False):
+def clean_temp_cache(keep_extracted_dem: bool = False, preserve_dem_path: Path | None = None):
     """Purge intermediate recordings, post-work files, pip cache, and temp files."""
     targets = [TAKES_DIR, POST_DIR, TMP_DIR, CACHE_DIR / "pip"]
-    if not keep_extracted_dem:
-        targets.append(EXTRACTED_DIR)
     for t in targets:
         if t.exists():
             shutil.rmtree(t, ignore_errors=True)
+
+    if not keep_extracted_dem and EXTRACTED_DIR.exists():
+        keep_resolved = None
+        if preserve_dem_path is not None:
+            try:
+                keep_resolved = preserve_dem_path.resolve()
+            except OSError:
+                keep_resolved = preserve_dem_path
+        if keep_resolved is None:
+            shutil.rmtree(EXTRACTED_DIR, ignore_errors=True)
+        else:
+            for item in list(EXTRACTED_DIR.iterdir()):
+                try:
+                    if item.resolve() == keep_resolved:
+                        continue
+                    if item.is_dir():
+                        shutil.rmtree(item, ignore_errors=True)
+                    else:
+                        item.unlink(missing_ok=True)
+                except OSError:
+                    pass
     enforce_workspace_temp()
