@@ -343,6 +343,7 @@ def _build_broadcast_corner_ass_events(
             continue
         if blocks and blocks[-1]["round_num"] == r_num and blocks[-1]["owner_name"] == owner:
             blocks[-1]["end"] = item["end"]
+            blocks[-1]["show_full_hud"] = bool(blocks[-1]["show_full_hud"] or getattr(seg, "show_full_hud", False))
             blocks[-1]["items"].append(item)
         else:
             blocks.append({
@@ -352,11 +353,13 @@ def _build_broadcast_corner_ass_events(
                 "tier_tag": str(getattr(seg, "round_tier_tag", "") or ""),
                 "auto_rank": str(getattr(seg, "player_auto_rank", "") or ""),
                 "auto_rank_tier": str(getattr(seg, "player_auto_rank_tier", "") or ""),
+                "show_full_hud": bool(getattr(seg, "show_full_hud", False)),
                 "start": item["start"],
                 "end": item["end"],
                 "items": [item],
             })
 
+    any_full_hud = any(bool(b.get("show_full_hud")) for b in blocks)
     card_h = px(66)
     slant = px(13)
 
@@ -392,7 +395,14 @@ def _build_broadcast_corner_ass_events(
         card_w = crest_w + info_w
 
         x0 = max(px(16), play_w - card_w - slant - px(28))
-        y0 = (play_h - card_h - px(24)) if hud_corner != "top_right" else px(24)
+        if hud_corner == "top_right":
+            y0 = px(24)
+        elif any_full_hud:
+            # When CS2 native Combat HUD is active on >=1 node, anchor the fixed corner badge in the clean
+            # right-mid zone above CS2's bottom-right Weapon/Utility/Ammo stack & below top-right Killfeed!
+            y0 = max(px(240), play_h - card_h - px(396))
+        else:
+            y0 = play_h - card_h - px(24)
 
         poly_card = f"m {slant} 0 l {card_w + slant} 0 l {card_w} {card_h} l 0 {card_h}"
         events.append({

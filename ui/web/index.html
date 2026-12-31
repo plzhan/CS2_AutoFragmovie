@@ -109,8 +109,10 @@
             <button class="btn btn-xs btn-slate" data-qsel="none">清空勾选</button>
           </div>
           <div class="batch-right">
-            <button class="btn btn-xs btn-sky-soft" id="btnBatchEpovOn" title="将当前勾选的所有节点统一开启必带受害者第一视角">👁 已选全带受害者</button>
-            <button class="btn btn-xs btn-slate" id="btnBatchEpovOff" title="将当前勾选的所有节点统一关闭受害者第一视角">👁 已选全关</button>
+            <button class="btn btn-xs btn-teal" id="btnBatchHudOn" title="将当前勾选的所有节点统一开启游戏内血量/枪械/雷达地图HUD（零额外录制开销）">🎮 已选开HUD</button>
+            <button class="btn btn-xs btn-slate" id="btnBatchHudOff" title="将当前勾选的所有节点统一设为纯净无血量集锦画面">🎮 关HUD</button>
+            <button class="btn btn-xs btn-sky-soft" id="btnBatchEpovOn" title="将当前勾选的所有节点统一开启必带受害者第一视角">👁 已选带受害者</button>
+            <button class="btn btn-xs btn-slate" id="btnBatchEpovOff" title="将当前勾选的所有节点统一关闭受害者第一视角">👁 关受害者</button>
             <button class="btn btn-xs btn-amber-ghost" id="btnOpenStoryboardPreview" title="调整已选节点的先后出场顺序并试听配乐起播段落">🎞️ 调序/配乐起点</button>
             <span class="sel-counter-pill" id="lblSelectedCounter">已选 0 段</span>
           </div>
@@ -205,9 +207,11 @@
                   <span class="switch-slider purple"></span>
                   <span class="switch-label">🌅 终章高空拉升+黑屏淡出</span>
                 </label>
-                <div class="switch-tile switch-hint-tile" title="点击开始剪辑前可自由拖拽调整节点出场顺序并设定音乐起播点">
-                  <span class="cyan-text" style="font-weight:700">🎞️ 开拍前支持排片调序 & 选歌起点</span>
-                </div>
+                <label class="switch-tile" title="统一显示实战第一视角的血量/护甲、手持枪械弹药道具、左上小地图雷达与回合时间（单卡可独立勾选覆盖，0额外录制耗时）">
+                  <input type="checkbox" id="chkFullHudDefault" />
+                  <span class="switch-slider green"></span>
+                  <span class="switch-label">🎮 默认显示血量·枪械·地图HUD</span>
+                </label>
               </div>
 
               <div class="form-row">

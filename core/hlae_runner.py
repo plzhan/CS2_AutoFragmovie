@@ -124,6 +124,7 @@ def generate_director_js(
             "endTick": int(t.end_tick),
             "clearDeathmsg": bool(t.clear_deathmsg),
             "showDeathnotices": bool(getattr(t, "show_deathnotices", False)),
+            "showFullHud": bool(getattr(t, "show_full_hud", False)),
             "arenaCam": t.arena_cam,
             "flythrough": t.flythrough,
             "orbitCfg": t.orbit_cfg,
@@ -1353,13 +1354,19 @@ def generate_director_js(
 
             if (take.mode === "POV") {{
                 activeCamMode = "NONE";
-                mirv.exec("cl_drawhud 1; cl_draw_only_deathnotices 1");
+                if (take.showFullHud) {{
+                    // Unified In-Game Player Combat HUD: HP/Armor + Weapon/Ammo/Utility + Top-Left Radar/Map + Round Timer,
+                    // while hiding GOTV 5v5 spectator team sidebars & spectator keybind clutter!
+                    mirv.exec("cl_drawhud 1; cl_draw_only_deathnotices 0; cl_drawhud_force_radar 0; spec_hide_players 1; cl_spec_show_bindings 0; cl_spec_stats 0; spec_show_xray 0");
+                }} else {{
+                    mirv.exec("cl_drawhud 1; cl_draw_only_deathnotices 1; cl_drawhud_force_radar 0; spec_show_xray 0");
+                }}
             }} else {{
                 activeCamMode = take.mode;
                 if (take.showDeathnotices) {{
-                    mirv.exec("cl_drawhud 1; cl_draw_only_deathnotices 1");
+                    mirv.exec("cl_drawhud 1; cl_draw_only_deathnotices 1; cl_drawhud_force_radar 0");
                 }} else {{
-                    mirv.exec("cl_drawhud 0");
+                    mirv.exec("cl_drawhud 0; cl_drawhud_force_radar 0");
                 }}
             }}
 

@@ -17,6 +17,8 @@
     orderedSelectedIds: [],
     victimPovMap: {},
     victimPovCustomIds: new Set(),
+    fullHudMap: {},
+    fullHudCustomIds: new Set(),
     bgmStartMode: "auto", // "auto" | "from_zero" | "manual"
     bgmStartSec: 0.0,
     bgmOverview: null,
@@ -185,6 +187,7 @@
       max_duel_3p_per_round: Math.max(1, prof.max_duel_3p_per_round || 1),
       enable_global_overview: $("#chkGlobalOverview").checked,
       enable_enemy_pov: $("#chkEnemyPovDefault").checked,
+      enable_full_hud: Boolean($("#chkFullHudDefault")?.checked),
       enable_inter_bridge: interMode === "bridge_3d",
       enable_outro_pullback: $("#chkOutroPullback").checked,
       color_grade_id: $("#selColorGrade").value || prof.color_grade_id || "classic_vivid",
@@ -395,7 +398,7 @@
   }
 
   // Instant <0.05ms Client-Side Live Camera Recipe Preview
-  function computeLiveCameraPreview(hl, dcfg, victimPovOn) {
+  function computeLiveCameraPreview(hl, dcfg, victimPovOn, fullHudOn = false) {
     const parts = [];
     if (hl.is_match_mvp && (dcfg.enable_mvp_showcase || dcfg.intro_mode === "mvp_low_angle")) {
       parts.push("🏆全场最佳仰拍慢镜+铭牌");
@@ -431,6 +434,10 @@
     if (victimPovOn) {
       const cnt = Math.max(1, hl.kill_count >= 2 ? hl.enemy_pov_avail : 1);
       parts.push(`👁必带受害者POV×${cnt}`);
+    }
+
+    if (fullHudOn) {
+      parts.push("🎮血量·枪械·雷达HUD");
     }
 
     if (dcfg.inter_node_mode === "bridge_3d") {
@@ -509,6 +516,17 @@
     for (const hl of state.analysis.highlights) {
       if (!state.victimPovCustomIds.has(hl.highlight_id)) {
         state.victimPovMap[hl.highlight_id] = Boolean(globalOn && hl.enemy_pov_avail > 0);
+      }
+    }
+    renderHighlightCards();
+  }
+
+  function syncUnpinnedFullHudDefaults() {
+    if (!state.analysis) return;
+    const globalHud = Boolean($("#chkFullHudDefault")?.checked);
+    for (const hl of state.analysis.highlights) {
+      if (!state.fullHudCustomIds.has(hl.highlight_id)) {
+        state.fullHudMap[hl.highlight_id] = globalHud;
       }
     }
     renderHighlightCards();
@@ -634,8 +652,9 @@
       const isSel = state.selectedIds.has(hl.highlight_id);
       const seqRank = rankMap[hl.highlight_id];
       const epovOn = Boolean(state.victimPovMap[hl.highlight_id]);
+      const fhudOn = Boolean(state.fullHudMap[hl.highlight_id]);
       const tv = tierVisual(hl);
-      const recipe = computeLiveCameraPreview(hl, dcfg, epovOn);
+      const recipe = computeLiveCameraPreview(hl, dcfg, epovOn, fhudOn);
 
       const card = document.createElement("div");
       card.className = `hl-card${isSel ? " selected" : ""}`;
@@ -672,13 +691,23 @@
             评分: ${Math.round(hl.score)}
           </div>
         </div>
-        <label class="victim-pov-toggle${epovOn ? " on" : ""}" title="独立控制该节点是否强制穿插受害者第一视角">
-          <input type="checkbox" class="epov-chk" ${epovOn ? "checked" : ""} />
-          <span class="epov-lbl">${epovOn ? "👁 必带受害者视角" : "👁 受害者视角"}</span>
-        </label>
+        <div class="hl-toggles-group">
+          <label class="full-hud-toggle${fhudOn ? " on" : ""}" title="统一开关该节点的游戏内实战HUD：血量/护甲、枪械弹药道具、左上小地图雷达与回合时间（0额外性能开销）">
+            <input type="checkbox" class="fhud-chk" ${fhudOn ? "checked" : ""} />
+            <span class="fhud-lbl">${fhudOn ? "🎮 血量·枪械·地图" : "🎮 原生HUD"}</span>
+          </label>
+          <label class="victim-pov-toggle${epovOn ? " on" : ""}" title="独立控制该节点是否强制穿插受害者第一视角">
+            <input type="checkbox" class="epov-chk" ${epovOn ? "checked" : ""} />
+            <span class="epov-lbl">${epovOn ? "👁 必带受害者" : "👁 受害者"}</span>
+          </label>
+        </div>
       `;
 
       const mainChk = card.querySelector(".hl-check-box");
+      const togglesBox = card.querySelector(".hl-toggles-group");
+      const fhudWrap = card.querySelector(".full-hud-toggle");
+      const fhudChk = card.querySelector(".fhud-chk");
+      const fhudLbl = card.querySelector(".fhud-lbl");
       const epovWrap = card.querySelector(".victim-pov-toggle");
       const epovChk = card.querySelector(".epov-chk");
       const epovLbl = card.querySelector(".epov-lbl");
@@ -694,7 +723,7 @@
       };
 
       card.addEventListener("click", (ev) => {
-        if (epovWrap.contains(ev.target)) return;
+        if (togglesBox.contains(ev.target)) return;
         if (ev.target === mainChk) {
           applyMainSelect(mainChk.checked);
         } else {
@@ -702,8 +731,18 @@
         }
       });
 
-      epovWrap.addEventListener("click", (ev) => {
+      togglesBox.addEventListener("click", (ev) => {
         ev.stopPropagation();
+      });
+
+      fhudChk.addEventListener("change", () => {
+        const on = fhudChk.checked;
+        state.fullHudMap[hl.highlight_id] = on;
+        state.fullHudCustomIds.add(hl.highlight_id);
+        fhudWrap.classList.toggle("on", on);
+        fhudLbl.textContent = on ? "🎮 血量·枪械·地图" : "🎮 原生HUD";
+        recipeSpan.textContent = `运镜: [${computeLiveCameraPreview(hl, getCurrentDirectorConfig(), Boolean(state.victimPovMap[hl.highlight_id]), on)}]`;
+        updateSelectionSummaryUI();
       });
 
       epovChk.addEventListener("change", () => {
@@ -711,8 +750,8 @@
         state.victimPovMap[hl.highlight_id] = on;
         state.victimPovCustomIds.add(hl.highlight_id);
         epovWrap.classList.toggle("on", on);
-        epovLbl.textContent = on ? "👁 必带受害者视角" : "👁 受害者视角";
-        recipeSpan.textContent = `运镜: [${computeLiveCameraPreview(hl, getCurrentDirectorConfig(), on)}]`;
+        epovLbl.textContent = on ? "👁 必带受害者" : "👁 受害者";
+        recipeSpan.textContent = `运镜: [${computeLiveCameraPreview(hl, getCurrentDirectorConfig(), on, Boolean(state.fullHudMap[hl.highlight_id]))}]`;
         updateSelectionSummaryUI();
       });
 
@@ -732,7 +771,8 @@
       const hl = hlMap[hid];
       if (hl) {
         const on = Boolean(state.victimPovMap[hid]);
-        el.textContent = `运镜: [${computeLiveCameraPreview(hl, dcfg, on)}]`;
+        const fhud = Boolean(state.fullHudMap[hid]);
+        el.textContent = `运镜: [${computeLiveCameraPreview(hl, dcfg, on, fhud)}]`;
       }
     });
   }
@@ -754,7 +794,9 @@
     const validSelected = getValidOrderedHighlights();
     const cnt = validSelected.length;
     const epovCnt = validSelected.filter((h) => state.victimPovMap[h.highlight_id]).length;
-    $("#lblSelectedCounter").textContent = cnt > 0 ? `已选 ${cnt} 段 (含 ${epovCnt} 段受害者POV)` : "已选 0 段";
+    const hudCnt = validSelected.filter((h) => state.fullHudMap[h.highlight_id]).length;
+    const hudPart = hudCnt > 0 ? ` · ${hudCnt}段HUD` : "";
+    $("#lblSelectedCounter").textContent = cnt > 0 ? `已选 ${cnt} 段 (${epovCnt}受害者${hudPart})` : "已选 0 段";
 
     const sub = $("#lblLaunchTarget");
     if (!state.analysis) {
@@ -775,6 +817,8 @@
     clearSelectedIds();
     state.victimPovMap = {};
     state.victimPovCustomIds.clear();
+    state.fullHudMap = {};
+    state.fullHudCustomIds.clear();
     state.playerFilter = "ALL";
     state.roundFilter = "ALL";
     state.searchQuery = "";
@@ -802,12 +846,14 @@
     }
 
     const globalEpov = $("#chkEnemyPovDefault").checked;
+    const globalFullHud = Boolean($("#chkFullHudDefault")?.checked);
     const initIds = [];
     for (const h of analysis.highlights) {
       if (h.kill_count >= 5 || h.highlight_id === analysis.top_highlight_id) {
         initIds.push(h.highlight_id);
       }
       state.victimPovMap[h.highlight_id] = Boolean(globalEpov && h.enemy_pov_avail > 0);
+      state.fullHudMap[h.highlight_id] = globalFullHud;
     }
     setOrderedSelection(initIds);
 
@@ -1044,6 +1090,7 @@
       enable_duel_3p: dcfg.enable_duel_3p,
       enable_global_overview: dcfg.enable_global_overview,
       enable_enemy_pov: dcfg.enable_enemy_pov,
+      enable_full_hud: dcfg.enable_full_hud,
       enable_3d_cam: dcfg.enable_inter_bridge,
       enable_inter_bridge: dcfg.enable_inter_bridge,
       enable_outro_pullback: dcfg.enable_outro_pullback,
@@ -1091,6 +1138,7 @@
       const isFinale = idx === n - 1;
       const tv = tierVisual(hl);
       const epovOn = Boolean(state.victimPovMap[hl.highlight_id]);
+      const fhudOn = Boolean(state.fullHudMap[hl.highlight_id]);
       const estClipSec = estimateNodeDurationSec(hl, idx, n, dcfg);
       const pistolTxt = hl.is_pistol_round ? "(手枪局)" : "";
 
@@ -1132,6 +1180,10 @@
           </div>
         </div>
         <div class="sb-node-actions">
+          <label class="full-hud-toggle${fhudOn ? " on" : ""}" style="height:24px;padding:0 7px;font-size:10.5px" title="统一开关该节点的游戏内血量/枪械/雷达地图HUD（0额外录制耗时）">
+            <input type="checkbox" class="sb-fhud-chk" ${fhudOn ? "checked" : ""} />
+            <span>${fhudOn ? "🎮 血量·枪械" : "🎮 原生HUD"}</span>
+          </label>
           <label class="victim-pov-toggle${epovOn ? " on" : ""}" style="height:24px;padding:0 7px;font-size:10.5px" title="该节点是否必带受害者第一视角">
             <input type="checkbox" class="sb-epov-chk" ${epovOn ? "checked" : ""} />
             <span>${epovOn ? "👁 必带受害者" : "👁 受害者"}</span>
@@ -1177,6 +1229,15 @@
       row.addEventListener("dragend", () => {
         state.dragSrcHid = "";
         $$(".sb-node-row.drag-over").forEach((el) => el.classList.remove("drag-over"));
+      });
+
+      // Native Combat HUD inline toggle
+      const sbFhudChk = row.querySelector(".sb-fhud-chk");
+      sbFhudChk.addEventListener("change", () => {
+        state.fullHudMap[hl.highlight_id] = sbFhudChk.checked;
+        state.fullHudCustomIds.add(hl.highlight_id);
+        renderHighlightCards();
+        renderStoryboardTimeline();
       });
 
       // Victim POV inline toggle
@@ -1313,6 +1374,7 @@
         settings,
         selected_ids: ordered.map((h) => h.highlight_id),
         victim_pov_map: state.victimPovMap,
+        full_hud_map: state.fullHudMap,
         locked_player_steamid: state.playerFilter,
       });
       $("#modalStoryboard").classList.add("hidden");
@@ -1460,6 +1522,22 @@
     $("#btnBatchEpovOn").addEventListener("click", () => batchSetEpov(true));
     $("#btnBatchEpovOff").addEventListener("click", () => batchSetEpov(false));
 
+    // Batch Native Combat HUD On/Off
+    const batchSetFullHud = (onVal) => {
+      if (!state.analysis) return;
+      const pool = getFilteredHighlights();
+      const targets = state.selectedIds.size > 0
+        ? pool.filter((h) => state.selectedIds.has(h.highlight_id))
+        : pool;
+      for (const h of targets) {
+        state.fullHudMap[h.highlight_id] = onVal;
+        state.fullHudCustomIds.add(h.highlight_id);
+      }
+      renderHighlightCards();
+    };
+    $("#btnBatchHudOn")?.addEventListener("click", () => batchSetFullHud(true));
+    $("#btnBatchHudOff")?.addEventListener("click", () => batchSetFullHud(false));
+
     // Modular Camera Controls
     const onModularTweaked = () => {
       refreshStyleBlueprintUI();
@@ -1470,6 +1548,10 @@
     );
     $("#chkEnemyPovDefault").addEventListener("change", () => {
       syncUnpinnedVictimPovDefaults();
+      refreshStyleBlueprintUI();
+    });
+    $("#chkFullHudDefault")?.addEventListener("change", () => {
+      syncUnpinnedFullHudDefaults();
       refreshStyleBlueprintUI();
     });
     $("#rngSlowmo").addEventListener("input", (ev) => {
@@ -2169,6 +2251,7 @@
       $("#chkDuel3p").checked = Boolean(cfg.enable_duel_3p ?? prof.enable_duel_3p);
       $("#chkGlobalOverview").checked = Boolean(cfg.enable_global_overview ?? prof.enable_global_overview);
       $("#chkEnemyPovDefault").checked = Boolean(cfg.enable_enemy_pov ?? prof.enable_enemy_pov);
+      if ($("#chkFullHudDefault")) $("#chkFullHudDefault").checked = Boolean(cfg.enable_full_hud ?? false);
       $("#chkOutroPullback").checked = Boolean(cfg.enable_outro_pullback ?? prof.enable_outro_pullback);
       $("#selColorGrade").value = cfg.color_grade_id || prof.color_grade_id;
 

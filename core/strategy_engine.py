@@ -46,6 +46,7 @@ class HlaeTakeSpec:
     global_cfg: dict | None = None
     duel_cfg: dict | None = None
     show_deathnotices: bool = False
+    show_full_hud: bool = False
 
 
 @dataclass
@@ -81,6 +82,7 @@ class EditSegmentSpec:
     player_auto_rank: str = ""
     player_auto_rank_tier: str = ""
     enable_timewarp_bridge: bool = True
+    show_full_hud: bool = False
 
 
 @dataclass
@@ -301,6 +303,7 @@ def build_round_edit_plan(
     nav_graph: MapWalkedNavGraph | None = None,
     is_match_mvp: bool = False,
     enemy_pov_mode: str = "auto",
+    show_full_hud: bool | None = None,
     rng_seed: int | None = None,
 ) -> RoundEditPlan:
     """
@@ -1218,6 +1221,7 @@ def build_round_edit_plan(
         4: "四杀统治 · 4K",
         5: "五杀封神 · ACE",
     }.get(hl.kill_count, f"{hl.kill_count}杀高光")
+    use_full_hud = bool(getattr(dcfg, "enable_full_hud", False)) if show_full_hud is None else bool(show_full_hud)
     for seg_item in segments:
         seg_item.round_num = int(hl.round_num)
         seg_item.is_pistol_round = bool(hl.is_pistol_round)
@@ -1225,12 +1229,15 @@ def build_round_edit_plan(
         seg_item.round_tier_tag = short_tier_tag
         seg_item.player_auto_rank = str(getattr(hl, "player_auto_rank", "") or "")
         seg_item.player_auto_rank_tier = str(getattr(hl, "player_auto_rank_tier", "") or "")
+        seg_item.show_full_hud = use_full_hud
 
     used_take_names = {s.take_name for s in segments}
     all_takes = [
         t for t in (player_takes + duel_takes + enemy_takes + cam_takes)
         if t.take_name in used_take_names
     ]
+    for tk_hud in all_takes:
+        tk_hud.show_full_hud = bool(use_full_hud and tk_hud.mode == "POV")
 
     # Tight-trim POV & CAM_DUEL_3P take recording windows around actually-used segment slices
     # (+0.34s head buffer for beat-snap lead extension, +0.18s tail buffer) & tighten goto_tick preroll to 1.10s!

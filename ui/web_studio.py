@@ -742,6 +742,9 @@ class StudioStateController:
         victim_pov_map_req: dict[str, bool] = {
             str(k): bool(v) for k, v in (payload.get("victim_pov_map") or {}).items()
         }
+        full_hud_map_req: dict[str, bool] = {
+            str(k): bool(v) for k, v in (payload.get("full_hud_map") or {}).items()
+        }
         # Authoritative Player-ID Lock: when user filtered UI to a specific player SteamID64,
         # NEVER allow any other player's highlight to sneak into the render batch!
         locked_player_sid = str(payload.get("locked_player_steamid") or "").strip()
@@ -776,8 +779,13 @@ class StudioStateController:
         self.previewer.stop()
         self.previewing_track_id = ""
 
+        default_full_hud = bool(cfg.get("enable_full_hud", False))
         node_epov_modes = {
             hl.highlight_id: ("force" if victim_pov_map_req.get(hl.highlight_id, False) else "off")
+            for hl in selected_hls
+        }
+        node_full_hud_modes = {
+            hl.highlight_id: bool(full_hud_map_req.get(hl.highlight_id, default_full_hud))
             for hl in selected_hls
         }
 
@@ -800,6 +808,7 @@ class StudioStateController:
                 inter_lbl = INTER_NODE_MODE_LABELS.get(inter_mode, inter_mode)
                 mvp_hl = max(selected_hls, key=lambda h: h.score)
                 forced_epov_total = sum(1 for v in node_epov_modes.values() if v == "force")
+                full_hud_total = sum(1 for v in node_full_hud_modes.values() if v)
                 players_involved = sorted({f"{h.player_name}({h.player_steamid})" for h in selected_hls})
                 order_chain = " ➔ ".join(
                     f"#{idx_s + 1}:R{h.round_num:02d}({h.kill_count}K)" for idx_s, h in enumerate(selected_hls)
@@ -807,7 +816,8 @@ class StudioStateController:
 
                 self.append_log("=" * 72)
                 self.append_log(
-                    f"🎬 开始自动化成片任务：共编排 {len(selected_hls)} 段战术节点 (含 {forced_epov_total} 段必带受害者视角) | "
+                    f"🎬 开始自动化成片任务：共编排 {len(selected_hls)} 段战术节点 "
+                    f"(含 {forced_epov_total} 段必带受害者视角 · {full_hud_total} 段开启原生血量枪械雷达HUD) | "
                     f"目标主角: {', '.join(players_involved)}"
                 )
                 self.append_log(f"  排片顺序: {order_chain}")
@@ -831,6 +841,7 @@ class StudioStateController:
                 for i, hl in enumerate(selected_hls):
                     is_mvp = hl.highlight_id == mvp_hl.highlight_id
                     ep_mode = node_epov_modes.get(hl.highlight_id, "off")
+                    hud_on = bool(node_full_hud_modes.get(hl.highlight_id, dcfg.enable_full_hud))
                     plan = build_round_edit_plan(
                         hl=hl,
                         prefix=f"s{i + 1:02d}_r{hl.round_num:02d}",
@@ -841,13 +852,15 @@ class StudioStateController:
                         nav_graph=analysis_ref.nav_graph,
                         is_match_mvp=is_mvp,
                         enemy_pov_mode=ep_mode,
+                        show_full_hud=hud_on,
                     )
                     plans.append(plan)
                     t_chain = " ➔ ".join(plan.transition_summary) if plan.transition_summary else "无内部切镜"
                     c_chain = " + ".join(plan.camera_summary) if plan.camera_summary else "纯主视角"
                     ep_tag = "👁必带受害者POV" if ep_mode == "force" else "无受害者POV"
+                    hud_tag = "🎮原生战斗HUD(血量/枪械/雷达)" if hud_on else "🎬纯净集锦画面"
                     self.append_log(
-                        f"  [顺位 #{i + 1:02d}] R{hl.round_num:02d} {hl.player_name} ({hl.badge_title} · {ep_tag}): "
+                        f"  [顺位 #{i + 1:02d}] R{hl.round_num:02d} {hl.player_name} ({hl.badge_title} · {ep_tag} · {hud_tag}): "
                         f"{len(plan.takes)} 机位 [{c_chain}] | 内部衔接: [{t_chain}]"
                     )
 

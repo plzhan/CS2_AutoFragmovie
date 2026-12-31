@@ -494,6 +494,7 @@ class DirectorConfig:
     max_duel_3p_per_round: int = 1
     enable_global_overview: bool = False
     enable_enemy_pov: bool = True
+    enable_full_hud: bool = False
     enable_inter_bridge: bool = False
     inter_node_mode: str = "flash_cut"
     enable_outro_pullback: bool = True
@@ -558,6 +559,8 @@ class DirectorConfig:
             base.enable_global_overview = bool(settings["enable_global_overview"])
         if "enable_enemy_pov" in settings:
             base.enable_enemy_pov = bool(settings["enable_enemy_pov"])
+        if "enable_full_hud" in settings:
+            base.enable_full_hud = bool(settings["enable_full_hud"])
         if "inter_node_mode" in settings and settings["inter_node_mode"] in INTER_NODE_MODE_LABELS:
             base.inter_node_mode = str(settings["inter_node_mode"])
             base.enable_inter_bridge = base.inter_node_mode == "bridge_3d"

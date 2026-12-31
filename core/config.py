@@ -380,6 +380,7 @@ DEFAULT_SETTINGS = {
     "enable_duel_3p": False,                    # Duel process 3rd-person dual-framing camera
     "enable_global_overview": False,            # Global battlefield Spidercam drop-in / cutaway
     "enable_enemy_pov": True,
+    "enable_full_hud": False,                   # Per-node unified native CS2 HUD default (HP/Armor/Weapon/Ammo/Radar/Timer)
     "enable_3d_cam": False,
     "enable_inter_bridge": False,
     "inter_node_mode": "flash_cut",             # "flash_cut" | "whip_cut" | "bridge_3d"
