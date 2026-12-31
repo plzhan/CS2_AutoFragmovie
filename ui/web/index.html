@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="studio-token" content="__STUDIO_SESSION_TOKEN__" />
+  <title>CS2 高光自动剪辑器 v2.1 // DIRECTOR STUDIO · 全节点预瞄搜点突破与多风格导演工作台</title>
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="bg-backdrop" aria-hidden="true"></div>
+  <div class="bg-vignette" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- 1. Top Tactical Header -->
+    <header class="top-header glass-panel amber-edge">
+      <div class="brand-cluster">
+        <span class="brand-reticle">⌖</span>
+        <h1 class="brand-title">CS2 高光自动剪辑器</h1>
+        <span class="ver-pill">DIRECTOR v2.1</span>
+        <span class="patch-pill" id="lblClientPatch">CS2 · 官匹 / 5E / 完美</span>
+        <span class="active-style-pill" id="lblHeaderStyle">当前模板: 加载中...</span>
+      </div>
+
+      <div class="quota-cluster">
+        <div class="quota-meta">
+          <span id="lblQuotaText">工作区配额: 计算中...</span>
+          <div class="quota-bar-track">
+            <div class="quota-bar-fill" id="barQuotaFill" style="width: 4%"></div>
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="btnCleanCache" title="清理临时解压与录制中间文件（保留成品与音乐库）">🧹 清理缓存</button>
+        <button class="btn btn-amber-ghost btn-sm" id="btnOpenPathWizard">⚙ 路径设置</button>
+      </div>
+    </header>
+
+    <!-- 2. Demo Source Input Bar -->
+    <section class="demo-bar glass-panel">
+      <div class="demo-label">🎯 录像源 Demo</div>
+      <div class="demo-input-wrap">
+        <input
+          type="text"
+          id="inpDemoPath"
+          class="tactical-input"
+          placeholder="选择或粘贴 官匹 / 5E / 完美 Demo 路径（支持 .dem / .zip / .gz / .dem.gz / .bz2），回车直接解析..."
+        />
+      </div>
+      <div class="demo-actions">
+        <button class="btn btn-gold" id="btnPickDemoFile">📂 选择文件</button>
+        <button class="btn btn-slate btn-sm" data-plat="custom">⭐ 常用目录</button>
+        <button class="btn btn-slate btn-sm" data-plat="official">官匹目录</button>
+        <button class="btn btn-slate btn-sm" data-plat="5e">5E目录</button>
+        <button class="btn btn-slate btn-sm" data-plat="pw">完美目录</button>
+        <button class="btn btn-teal" id="btnLoadLatestDemo">⚡ 载入最新对局</button>
+      </div>
+    </section>
+
+    <!-- 3. Main Two-Column Responsive Workspace -->
+    <main class="workspace-grid">
+      <!-- Left Column: 1K~5K & Pre-Aim Breakthrough Tactical Node Workbench -->
+      <section class="left-workbench glass-panel">
+        <div class="panel-head">
+          <div class="panel-title-group">
+            <h2 class="panel-title">⌖ 全档位战术高光节点库</h2>
+            <span class="panel-sub-tag">1K预瞄突破 · 2K双杀 · 3K/4K/5K ACE</span>
+            <span class="locked-player-badge hidden" id="badgeLockedPlayer">🔒 已锁定主角</span>
+          </div>
+          <div class="match-summary-badge" id="lblMatchSummary">尚未载入 Demo</div>
+        </div>
+
+        <!-- Tier Filter Chips -->
+        <div class="tier-chips-bar" id="tierChipsBar">
+          <button class="tier-chip active" data-tier="featured">🔥 精选高光 <span class="chip-cnt" id="cntFeatured">0</span></button>
+          <button class="tier-chip" data-tier="all">📋 1K~5K 全量 <span class="chip-cnt" id="cntAll">0</span></button>
+          <button class="tier-chip chip-orange" data-tier="preaim_entry">🎯 预瞄·搜点突破 <span class="chip-cnt" id="cntPreaim">0</span></button>
+          <button class="tier-chip" data-tier="3k_plus">☠ 3K+ 多杀 <span class="chip-cnt" id="cnt3k">0</span></button>
+          <button class="tier-chip" data-tier="1k_2k">⚔ 1K·2K 单双杀 <span class="chip-cnt" id="cnt12k">0</span></button>
+        </div>
+
+        <!-- Player / Round / Search Filter Row -->
+        <div class="filter-controls-row">
+          <div class="filter-field">
+            <label for="selPlayerFilter">玩家筛选</label>
+            <select id="selPlayerFilter" class="tactical-select">
+              <option value="ALL">全部玩家 (全场视角)</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label for="selRoundFilter">回合范围</label>
+            <select id="selRoundFilter" class="tactical-select">
+              <option value="ALL">全局 (整场所有回合)</option>
+            </select>
+          </div>
+          <div class="filter-field search-field">
+            <label for="inpNodeSearch">搜索过滤</label>
+            <input type="text" id="inpNodeSearch" class="tactical-input input-sm" placeholder="搜玩家 / 点位(A小道) / 武器..." />
+          </div>
+        </div>
+
+        <!-- Quick Selection & Batch Victim POV Toolbar -->
+        <div class="batch-toolbar">
+          <div class="batch-left">
+            <button class="btn btn-xs btn-slate" data-qsel="all">全选当前</button>
+            <button class="btn btn-xs btn-slate" data-qsel="3k_plus">选 3K+多杀</button>
+            <button class="btn btn-xs btn-orange-soft" data-qsel="preaim">🎯 选预瞄突破</button>
+            <button class="btn btn-xs btn-slate" data-qsel="5k">仅选五杀 ACE</button>
+            <button class="btn btn-xs btn-slate" data-qsel="top1">仅选 TOP1</button>
+            <button class="btn btn-xs btn-slate" data-qsel="none">清空勾选</button>
+          </div>
+          <div class="batch-right">
+            <button class="btn btn-xs btn-sky-soft" id="btnBatchEpovOn" title="将当前勾选的所有节点统一开启必带受害者第一视角">👁 已选全带受害者</button>
+            <button class="btn btn-xs btn-slate" id="btnBatchEpovOff" title="将当前勾选的所有节点统一关闭受害者第一视角">👁 已选全关</button>
+            <span class="sel-counter-pill" id="lblSelectedCounter">已选 0 段</span>
+          </div>
+        </div>
+
+        <!-- GPU-Composited Scrollable Highlight Cards Container -->
+        <div class="cards-scroll-viewport" id="cardsViewport">
+          <div class="empty-placeholder" id="emptyPlaceholder">
+            <div class="empty-emblem">⌖</div>
+            <div class="empty-heading">COUNTER-STRIKE 2 TACTICAL NODE ANALYZER v2.1</div>
+            <p class="empty-desc">
+              点击上方 <b>「📂 选择文件」</b> 或 <b>「⚡ 载入最新对局」</b><br />
+              3~5 秒自动解析整场 <b>1K ~ 5K 全档位节点</b> 与 <b>「🎯 预瞄秒杀 / 搜点突破 / 首杀破点」</b><br />
+              每张卡片右侧均可独立勾选 <b>「👁 必带受害者视角」</b>，窗口任意拖拽缩放全程 GPU 满帧零卡顿
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: 3-Tab Tactical Director Studio -->
+      <aside class="right-studio glass-panel">
+        <div class="panel-head">
+          <h2 class="panel-title gold-text">🎬 战术导演工作台</h2>
+          <span class="panel-sub-muted">7大模板 · 自由机位组合 · 免版权战歌</span>
+        </div>
+
+        <nav class="studio-tabs" id="studioTabs">
+          <button class="studio-tab active" data-tab="tabStyle">🎬 风格与镜头</button>
+          <button class="studio-tab" data-tab="tabMusic">🎵 配乐与搜歌</button>
+          <button class="studio-tab" data-tab="tabExport">⚙ 导出与路径</button>
+        </nav>
+
+        <div class="studio-tab-body">
+          <!-- TAB 1: Style Templates & Camera Matrix -->
+          <div class="tab-pane active" id="tabStyle">
+            <div class="studio-card">
+              <div class="studio-card-title">1. 电影级剪辑风格模板库（一键套用预设 · 共 7 种风格）</div>
+              <div class="style-deck-grid" id="styleDeckGrid"></div>
+
+              <div class="style-blueprint" id="styleBlueprintBox">
+                <div class="bp-header">
+                  <div class="bp-title-wrap">
+                    <span class="bp-title" id="lblBpTitle">经典实战破点</span>
+                    <span class="bp-badge" id="lblBpBadge">原版实战</span>
+                  </div>
+                  <div class="bp-actions">
+                    <button class="btn btn-xs btn-teal" id="btnSearchStyleBgm">♪ 搜推荐战歌</button>
+                    <button class="btn btn-xs btn-slate" id="btnResetStyle">↺ 恢复默认</button>
+                  </div>
+                </div>
+                <p class="bp-desc" id="lblBpDesc"></p>
+                <div class="bp-recipe" id="lblBpRecipe"></div>
+              </div>
+            </div>
+
+            <div class="studio-card">
+              <div class="studio-card-title">2. 镜头策略元素组合矩阵（单卡可独立覆盖受害者视角）</div>
+
+              <div class="form-row">
+                <label for="selIntroMode">开场镜头</label>
+                <select id="selIntroMode" class="tactical-select"></select>
+              </div>
+
+              <div class="switches-grid">
+                <label class="switch-tile">
+                  <input type="checkbox" id="chkMvpShowcase" />
+                  <span class="switch-slider gold"></span>
+                  <span class="switch-label">🏆 全场最佳仰拍+后侧铭牌</span>
+                </label>
+                <label class="switch-tile">
+                  <input type="checkbox" id="chkDuel3p" />
+                  <span class="switch-slider orange"></span>
+                  <span class="switch-label">⚔️ 对枪过程第三视角同框</span>
+                </label>
+                <label class="switch-tile">
+                  <input type="checkbox" id="chkGlobalOverview" />
+                  <span class="switch-slider cyan"></span>
+                  <span class="switch-label">🦅 交火全局战场态势俯瞰</span>
+                </label>
+                <label class="switch-tile">
+                  <input type="checkbox" id="chkEnemyPovDefault" />
+                  <span class="switch-slider sky"></span>
+                  <span class="switch-label">👁 默认启用受害者第一视角</span>
+                </label>
+                <label class="switch-tile">
+                  <input type="checkbox" id="chkInterBridge" />
+                  <span class="switch-slider green"></span>
+                  <span class="switch-label">🌐 跨节点 3D 移步换境</span>
+                </label>
+                <label class="switch-tile">
+                  <input type="checkbox" id="chkOutroPullback" />
+                  <span class="switch-slider purple"></span>
+                  <span class="switch-label">🌅 终章高空拉升+黑屏淡出</span>
+                </label>
+              </div>
+
+              <div class="form-row">
+                <label for="selColorGrade">电影调色</label>
+                <select id="selColorGrade" class="tactical-select"></select>
+              </div>
+
+              <div class="slider-block">
+                <div class="slider-head">
+                  <span>爆头慢放倍率</span>
+                  <strong class="gold-text" id="lblSlowmoVal">0.48x 子弹时间</strong>
+                </div>
+                <input type="range" id="rngSlowmo" min="0.35" max="1.00" step="0.05" value="0.48" class="tactical-range" />
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: Music & Online Search -->
+          <div class="tab-pane" id="tabMusic">
+            <div class="studio-card">
+              <div class="studio-card-title">1. 配乐踩点模式</div>
+              <div class="seg-radio-group" id="bgmModeGroup">
+                <button class="seg-btn active" data-bgm="builtin">🔥 内置808战歌 + 残局心跳</button>
+                <button class="seg-btn" data-bgm="custom">🎵 使用本地 / 已下载音乐踩点</button>
+              </div>
+
+              <div class="studio-card-title" style="margin-top: 12px">2. 联网免费搜歌 · 秒开后台试听与下载</div>
+              <div class="music-search-row">
+                <input type="text" id="inpMusicQuery" class="tactical-input" value="phonk" placeholder="输入关键词: phonk / 高燃 / dark trap / dnb..." />
+                <button class="btn btn-cyan" id="btnSearchMusic">🔍 联网搜歌</button>
+              </div>
+
+              <div class="genre-tags-row">
+                <span class="muted-xs">热门风格:</span>
+                <button class="btn btn-xs btn-slate" data-mtag="phonk">Phonk</button>
+                <button class="btn btn-xs btn-slate" data-mtag="高燃">高燃踩点</button>
+                <button class="btn btn-xs btn-slate" data-mtag="dark trap">Dark Trap</button>
+                <button class="btn btn-xs btn-slate" data-mtag="cyberpunk">Cyberpunk</button>
+                <button class="btn btn-xs btn-slate" data-mtag="drum and bass">DnB</button>
+              </div>
+
+              <div class="tracks-list-box" id="tracksListBox">
+                <div class="tracks-empty">点击上方「🔍 联网搜歌」获取免版权高燃曲目，可直接试听或一键设为 BGM</div>
+              </div>
+
+              <div class="studio-card-title" style="margin-top: 12px">3. 当前本地 BGM 素材 & 混音音量</div>
+              <div class="file-picker-row">
+                <input type="text" id="inpBgmPath" class="tactical-input input-sm" placeholder="当前本地 BGM 路径（下载后自动填入，或手动选择音频文件）..." />
+                <button class="btn btn-sm btn-slate" id="btnPickLocalBgm">选本地音乐</button>
+                <button class="btn btn-sm btn-slate" id="btnPreviewLocalBgm" title="试听当前本地BGM">▶</button>
+                <button class="btn btn-sm btn-slate" id="btnOpenMusicDir" title="打开本地音乐素材库文件夹">📂 素材库</button>
+              </div>
+
+              <div class="slider-block" style="margin-top: 10px">
+                <div class="slider-head">
+                  <span>配乐混音音量（自动枪声侧链闪避）</span>
+                  <strong class="cyan-text" id="lblBgmVolVal">80%</strong>
+                </div>
+                <input type="range" id="rngBgmVol" min="0" max="1.20" step="0.05" value="0.80" class="tactical-range" />
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: Export & Paths -->
+          <div class="tab-pane" id="tabExport">
+            <div class="studio-card">
+              <div class="studio-card-title">1. 导出合集模式、全屏 4:3 拉伸画幅 & 录制帧率</div>
+
+              <div class="form-col">
+                <label for="selExportMode">成片输出方式</label>
+                <select id="selExportMode" class="tactical-select">
+                  <option value="both">同时输出 (独立分片 MP4 + 合并总合集 MP4)</option>
+                  <option value="merge">仅导出合并为一条总合集 MP4</option>
+                  <option value="split">仅分视频独立导出 (每段节点一个 MP4)</option>
+                </select>
+              </div>
+
+              <div class="form-col">
+                <label for="selResMode">CS2 全屏录制与导出比例</label>
+                <select id="selResMode" class="tactical-select"></select>
+              </div>
+
+              <div class="form-col">
+                <label>CS2 内录采样帧率</label>
+                <div class="seg-radio-group" id="fpsModeGroup">
+                  <button class="seg-btn active" data-fps="60">60 FPS 流畅推荐（极速合成）</button>
+                  <button class="seg-btn" data-fps="120">120 FPS 超采补帧</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="studio-card">
+              <div class="studio-card-title">2. 游戏客户端与成品输出目录（支持任意盘符与中文目录）</div>
+
+              <div class="form-col">
+                <label for="inpCs2Root">CS2 游戏根目录（含 game\bin\win64\cs2.exe）</label>
+                <div class="file-picker-row">
+                  <input type="text" id="inpCs2Root" class="tactical-input input-sm" />
+                  <button class="btn btn-sm btn-slate" id="btnPickCs2Root">📂 浏览</button>
+                </div>
+              </div>
+
+              <div class="form-col">
+                <label for="inpOutputDir">高光成品 MP4 输出目录</label>
+                <div class="file-picker-row">
+                  <input type="text" id="inpOutputDir" class="tactical-input input-sm" />
+                  <button class="btn btn-sm btn-slate" id="btnPickOutputDir">📂 更改</button>
+                  <button class="btn btn-sm btn-teal" id="btnOpenOutputDir">📂 打开目录</button>
+                </div>
+              </div>
+
+              <button class="btn btn-amber-ghost full-w" id="btnOpenPathWizard2" style="margin-top: 8px">
+                ⚙ 配置各平台 Demo 录像存放路径 (常用 / 官匹 / 5E / 完美)
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- 4. Bottom Tactical Execution Dock -->
+    <footer class="bottom-dock glass-panel">
+      <div class="dock-left">
+        <div class="progress-status-row">
+          <span class="stage-text" id="lblStageText">就绪：等待导入 Demo 录像...</span>
+          <span class="stage-pct" id="lblStagePct">0.0% | 待命</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="barTaskFill" style="width: 0%"></div>
+        </div>
+        <div class="terminal-log" id="terminalLog"></div>
+      </div>
+
+      <div class="dock-actions">
+        <button class="btn btn-launch" id="btnStartRender">
+          <span class="launch-main">🎬 开始全屏拉伸内录与剪辑</span>
+          <span class="launch-sub" id="lblLaunchTarget">请先导入并勾选高光节点</span>
+        </button>
+        <button class="btn btn-stop" id="btnStopRender" disabled>⏹ 停止当前任务</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Path Setup Modal Wizard -->
+  <div class="modal-overlay hidden" id="modalPathWizard">
+    <div class="modal-dialog glass-panel amber-edge">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="lblWizardTitle">⚙ 配置各平台 Demo 录像目录与 CS2 游戏根目录</h3>
+          <p class="modal-subtitle">手动指定你实际存放比赛 Demo 的文件夹（不玩的平台可留空；也可点左下角「自动扫描默认路径」填入后核对确认）</p>
+        </div>
+        <button class="modal-close" id="btnCloseWizard">✕</button>
+      </div>
+
+      <div class="modal-body" id="wizardFieldsContainer">
+        <div class="wiz-row" data-wkey="custom_demo_dir">
+          <div class="wiz-top">
+            <strong>⭐ 个人常用 Demo 文件夹（强烈推荐）</strong>
+            <span class="wiz-status" id="wst_custom_demo_dir"></span>
+          </div>
+          <div class="wiz-hint">平时集中存放下载好的 .dem / .zip 比赛录像的任意文件夹（支持任意盘符）</div>
+          <div class="file-picker-row">
+            <input type="text" class="tactical-input input-sm" id="winp_custom_demo_dir" />
+            <button class="btn btn-sm btn-slate" data-wpick="custom_demo_dir">📂 浏览选择</button>
+          </div>
+        </div>
+
+        <div class="wiz-row" data-wkey="official_demo_dir">
+          <div class="wiz-top">
+            <strong>Steam 官方匹配录像目录（官匹）</strong>
+            <span class="wiz-status" id="wst_official_demo_dir"></span>
+          </div>
+          <div class="wiz-hint">通常位于 ...\Counter-Strike Global Offensive\game\csgo\replays</div>
+          <div class="file-picker-row">
+            <input type="text" class="tactical-input input-sm" id="winp_official_demo_dir" />
+            <button class="btn btn-sm btn-slate" data-wpick="official_demo_dir">📂 浏览选择</button>
+          </div>
+        </div>
+
+        <div class="wiz-row" data-wkey="five_e_demo_dir">
+          <div class="wiz-top">
+            <strong>5E 对战平台 Demo 目录</strong>
+            <span class="wiz-status" id="wst_five_e_demo_dir"></span>
+          </div>
+          <div class="wiz-hint">可在 5E 客户端「设置 -> 录像管理」查看，默认常在 %APPDATA%\5E对战平台\demo</div>
+          <div class="file-picker-row">
+            <input type="text" class="tactical-input input-sm" id="winp_five_e_demo_dir" />
+            <button class="btn btn-sm btn-slate" data-wpick="five_e_demo_dir">📂 浏览选择</button>
+          </div>
+        </div>
+
+        <div class="wiz-row" data-wkey="pw_demo_dir">
+          <div class="wiz-top">
+            <strong>完美世界竞技平台 Demo 目录</strong>
+            <span class="wiz-status" id="wst_pw_demo_dir"></span>
+          </div>
+          <div class="wiz-hint">可在完美平台「设置 -> 录像路径」查看，默认常在 %APPDATA%\Wmpvp\demo</div>
+          <div class="file-picker-row">
+            <input type="text" class="tactical-input input-sm" id="winp_pw_demo_dir" />
+            <button class="btn btn-sm btn-slate" data-wpick="pw_demo_dir">📂 浏览选择</button>
+          </div>
+        </div>
+
+        <div class="wiz-row" data-wkey="cs2_root">
+          <div class="wiz-top">
+            <strong>🎮 CS2 游戏客户端根目录（内录必填）</strong>
+            <span class="wiz-status" id="wst_cs2_root"></span>
+          </div>
+          <div class="wiz-hint">Steam 库右键 Counter-Strike 2 -> 管理 -> 浏览本地文件（含 game\bin\win64\cs2.exe 的目录）</div>
+          <div class="file-picker-row">
+            <input type="text" class="tactical-input input-sm" id="winp_cs2_root" />
+            <button class="btn btn-sm btn-slate" data-wpick="cs2_root">📂 浏览选择</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-slate" id="btnScanDefaultPaths">🔍 自动扫描本机常见默认路径填入</button>
+        <div class="modal-footer-right">
+          <button class="btn btn-ghost" id="btnCancelWizard">稍后设置</button>
+          <button class="btn btn-gold" id="btnSaveWizard">✅ 确认并保存路径配置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export Complete / Notification Modal -->
+  <div class="modal-overlay hidden" id="modalDone">
+    <div class="modal-dialog modal-compact glass-panel amber-edge">
+      <div class="modal-header">
+        <h3 class="modal-title gold-text" id="lblDoneTitle">🎬 高光成片导出完成！</h3>
+        <button class="modal-close" id="btnCloseDoneModal">✕</button>
+      </div>
+      <div class="modal-body" id="doneModalBody"></div>
+      <div class="modal-footer">
+        <span></span>
+        <div class="modal-footer-right">
+          <button class="btn btn-ghost" id="btnDismissDone">留在本页</button>
+          <button class="btn btn-gold" id="btnOpenDoneFolder">📂 立即打开成品文件夹</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

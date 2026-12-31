@@ -84,25 +84,48 @@ def _run_frozen_self_test() -> int:
                     res_a = analyze_demo(dem_p)
                     demo_info = f"{res_a.map_name} ({res_a.total_rounds} rounds, {len(res_a.highlights)} highlights, nav_nodes={len(res_a.nav_graph.nodes) if res_a.nav_graph else 0})"
 
-        # Verify CustomTkinter GUI + 7 Style Templates + First-Run Setup Wizard inside frozen EXE
+        # Verify HTML5 GPU Web Studio server, static bundle, and 7 Style Templates inside frozen EXE!
         assert len(ORDERED_STYLE_IDS) == 7 and all(s in STYLE_TEMPLATES for s in ORDERED_STYLE_IDS)
         _ = DirectorConfig.from_style_template("allstar_director_cut")
-        app = AutoFragmovieApp()
-        for sid in ORDERED_STYLE_IDS:
-            app._on_select_style_template(sid, apply_preset_values=True)
-        app._on_select_style_template("classic_tactical", apply_preset_values=True)
-        app.update_idletasks()
-        app.destroy()
+
+        import json as _json
+        import threading as _th
+        import urllib.request as _ureq
+        from ui.web_studio import WEB_ASSETS_DIR, StudioStateController, create_studio_http_server
+
+        for web_fn in ("index.html", "styles.css", "app.js"):
+            assert (WEB_ASSETS_DIR / web_fn).exists(), f"Missing bundled web asset: {WEB_ASSETS_DIR / web_fn}"
+
+        ctrl = StudioStateController(session_token="selftest_tok_v21")
+        httpd = create_studio_http_server(ctrl)
+        port = httpd.server_address[1]
+        st_thread = _th.Thread(target=httpd.serve_forever, daemon=True)
+        st_thread.start()
+        try:
+            for asset_p in ("/", "/styles.css", "/app.js", "/favicon.ico", "/assets/cs2_bg.jpg"):
+                with _ureq.urlopen(f"http://127.0.0.1:{port}{asset_p}", timeout=5) as resp:
+                    assert resp.status == 200 and len(resp.read()) > 100, f"Asset {asset_p} failed"
+            req_boot = _ureq.Request(
+                f"http://127.0.0.1:{port}/api/bootstrap",
+                headers={"X-Studio-Token": "selftest_tok_v21"},
+            )
+            with _ureq.urlopen(req_boot, timeout=5) as resp:
+                boot_data = _json.loads(resp.read().decode("utf-8"))
+                assert boot_data["ok"] and len(boot_data["styles"]) == 7, "Bootstrap check failed"
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
         out_log.write_text(
             f"PASS\n"
             f"IS_FROZEN={IS_FROZEN}\n"
+            f"UI_ENGINE=HTML5_GPU_STUDIO_v2.1\n"
             f"APP_ROOT={APP_ROOT}\n"
             f"POLARS={pl.__version__}\n"
             f"STYLES_VERIFIED={len(ORDERED_STYLE_IDS)}\n"
             f"OPENSSL={ssl_ver}\n"
             f"FFMPEG={ff}\n"
-            f"BG={bg.exists()} | ICO={ico.exists()} | HLAE={hlae.exists()}\n"
+            f"BG={bg.exists()} | ICO={ico.exists()} | HLAE={hlae.exists()} | WEB_UI=True\n"
             f"DEMO_PARSE={demo_info}\n",
             encoding="utf-8",
         )
@@ -221,10 +244,16 @@ def main():
     if "--verify-live-capture" in sys.argv:
         idx = sys.argv.index("--verify-live-capture")
         raise SystemExit(_run_live_capture_verification(sys.argv[idx + 1]))
-    from ui.main_window import AutoFragmovieApp
+    if "--legacy-tk" in sys.argv:
+        from ui.main_window import AutoFragmovieApp
 
-    app = AutoFragmovieApp()
-    app.mainloop()
+        app = AutoFragmovieApp()
+        app.mainloop()
+        return
+
+    from ui.web_studio import launch_html5_director_studio
+
+    launch_html5_director_studio()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # CS2 高光自动剪辑器 v2.1 · 全节点预瞄突破 & 多风格导演工作台 (CS2 AutoFragmovie Director Studio)
 
-> **零 AI 介入 · 1K~5K 全档位与「🎯预瞄搜点突破」运动学识别 · 卡片级「👁受害者第一视角」独立开关 · 7 大电影级风格模板 · GPU 硬件加速 · 官匹 / 5E / 完美三平台通吃**
+> **零 AI 介入 · HTML5 GPU 144Hz/240Hz 零卡顿桌面工作台 · 1K~5K 全档位与「🎯预瞄搜点突破」运动学识别 · 卡片级「👁受害者第一视角」独立开关 · GOTV SteamID64 闭环锁人 · 7 大电影级风格模板**
 
 ---
 
@@ -78,6 +78,8 @@ v2.0 将高光剪辑底层解耦为**可正交自由组合的镜头策略元素*
 
 | 技术特性 | 实现机制 |
 | :--- | :--- |
+| **HTML5 + Direct3D 11 桌面级零卡顿 UI** | 采用无边框 Edge/Chromium `--app` 独立桌面窗口 + 本地多线程 Loopback REST 引擎，将窗口自由拖拽缩放、高刷卡片滚动与毛玻璃光效 100% 交由 Windows `Direct3D 11` / `DirectComposition` 显卡硬件合成（144Hz/240Hz 原生满帧，彻底根除传统 Tkinter Win32 GDI 重绘卡顿），并保留原生 Win32 文件选择器与 `winmm` 秒开后台试听。 |
+| **GOTV SteamID64 闭环观战锁人防串人** | 针对 5E / 完美 / 官匹 GOTV 录像中 `5EGOTV` 占用实体槽位或中途重连导致 `spec_player` 序号偏移的问题，每帧从 C++ 观察者句柄实时回读 `targetSteamId` 自学习校准槽位映射，配合前导慢速锁定门禁与前后端 `locked_player_steamid` 双重隔离，100% 杜绝“选中 A 玩家却录到 B 玩家”。 |
 | **原生独占全屏 4:3 拉伸录制** | 自动读取玩家 Steam 当前账号 `cs2_video.txt`（如 `1280×960 @ 240Hz 4:3`），以独占全屏硬件拉伸模式流畅 `60 FPS` 录制（支持慢动作时域帧插值补帧 + `scene=8.2` 狙击开镜黑边防残影），默认输出 `1920×1080` 满屏 4:3 实战拉伸观感，录制结束后**按字节 100% 还原**玩家原游戏配置。 |
 | **完美平台 TrueView 视角归零修复** | 完美天梯 GOTV Demo 不含客户端 `CUserCmd` 序号，会触发 CS2 新版 `TrueView` 预测将第一视角朝向强制归零锁死正东方向。本系统通过 HLAE `AdvancedfxCVar` 在 `playdemo` 载入前从 C++ 内存中将 `cl_demo_predict`、`cl_spectator_predict` 强制锁死为 `0`，完美恢复真实准星轨迹。 |
 | **彻底屏蔽道具左下角画中画与回放条** | 每帧在渲染前通过 C++ 内存锁死 `sv_grenade_trajectory_prac_pipreview = false`（免疫 5E/完美服务器录像指令覆盖），并通过 `mirv_panorama` 原生隐藏 `CSGOHudDemoPlayback` 与性能面板，无需裁剪画面、无黑边。 |
@@ -156,7 +158,9 @@ CS2_AutoFragmovie/
 │   ├── video_composer.py         # 时域补帧慢放、后侧3D全息MVP铭牌合成、随机转场与实时子任务进度流
 │   └── map_data.py               # CS2主流比赛地图三维报点区域（Callouts）、室内顶棚标识与高空机位库
 ├── ui/
-│   ├── main_window.py            # CustomTkinter CS2战术界面与首次启动 Demo 路径配置向导
+│   ├── web_studio.py             # v2.1 HTML5 GPU 桌面端无边框窗口启动器、本地安全 REST 引擎与原生 Win32 对话框桥接
+│   ├── web/                      # CS2 Panorama 风格响应式 HTML5 + CSS3 Grid/Flexbox + ES6 前端工作台
+│   ├── main_window.py            # 传统桌面兼容回退界面
 │   └── assets/
 │       └── cs2_bg.jpg            # 定制 CS2 战术枪械/CT干员线稿背景底图
 ├── tools/

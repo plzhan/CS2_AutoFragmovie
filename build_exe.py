@@ -154,6 +154,8 @@ def run_pyinstaller():
         str(WORK_DIR),
         "--add-data",
         f"{ROOT / 'ui' / 'assets'};ui/assets",
+        "--add-data",
+        f"{ROOT / 'ui' / 'web'};ui/web",
         "--collect-all",
         "customtkinter",
         "--collect-all",
@@ -228,8 +230,9 @@ def assemble_portable_extras():
         "2. 卡片级「👁 必带受害者视角」独立勾选控制：\n"
         "   • 左侧每个高光节点卡片均可独立勾选是否强制要求穿插受害者第一视角（单杀 1K 亦可强制开启双视角对比），\n"
         "     勾选状态切换时卡片运镜预览实时刷新。\n"
-        "3. 零卡顿丝滑界面架构 & GPU 硬件加速管线：\n"
-        "   • 预烘焙战术背景画布 + 右侧三标签导演工作台 + 分页卡片渲染，窗口拖拽缩放 0 卡顿 (<0.02ms/帧)；\n"
+        "3. HTML5 Direct3D 11 零卡顿丝滑桌面界面 & GOTV SteamID64 闭环精准锁人：\n"
+        "   • 全新 HTML5 + CSS3 GPU 硬件合成独立桌面窗口，任意拖拽缩放 144Hz/240Hz 原生满帧 0 卡顿；\n"
+        "   • 底层 C++ 观察者句柄 SteamID64 实时闭环校准 spec_player 槽位 + 前后端主角双重锁定，彻底杜绝串人；\n"
         "   • CS2 双趟顺时序快进内录 + 多核并发补帧 + NVIDIA/AMD/Intel 显卡硬编单图直出。\n"
         "4. 内置 7 大电影级剪辑风格模板（一键套用，镜头参数支持自由组合微调）。\n\n"
         "【开箱即用三步上手】\n"

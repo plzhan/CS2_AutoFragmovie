@@ -109,11 +109,12 @@ def generate_director_js(
     """Serialize all HlaeTakeSpecs (per-round + single-take inter-multikill '移步换境+120°弧线入眼' bridges) into HLAE JS."""
     js_takes = []
 
-    def _append_take(owner_sid: str, t):
+    def _append_take(owner_sid: str, owner_name: str, t):
         js_takes.append({
             "name": t.take_name,
             "mode": t.mode,
             "ownerSteamId": owner_sid,
+            "ownerName": owner_name,
             "steamId": t.steam_id,
             "playerName": t.player_name,
             "killTick": int(t.kill_tick),
@@ -141,6 +142,7 @@ def generate_director_js(
         is_last_plan = idx == (len(plans) - 1)
         is_top_mvp_plan = plan.highlight.highlight_id == top_mvp_hl_id
         owner_sid = plan.highlight.player_steamid
+        owner_name = plan.highlight.player_name
 
         round_filtered = []
         for t in plan.takes:
@@ -178,7 +180,7 @@ def generate_director_js(
         sweep_b_cutaways.sort(key=lambda x: (x.start_tick, x.end_tick))
 
         for t in (sweep_a_intros + sweep_a_hero + sweep_a_outro + sweep_b_cutaways):
-            _append_take(owner_sid, t)
+            _append_take(owner_sid, owner_name, t)
 
     if out_take_names is not None:
         out_take_names.clear()
@@ -210,6 +212,11 @@ def generate_director_js(
     let cooldownFrames = 0;
     let lastSpecCmdFrame = -100;
     let specRetryStep = 0;
+    let ctrlToSpecCmd = {{}};
+    let lastIssuedSpecCmd = "";
+    let lastIssuedForCtrl = -1;
+    let specProbeCursor = 0;
+    let prerollSlowedForLock = false;
     let activeCamMode = "NONE";
     let activeTake = null;
     let currentOwnerSteamId = "";
@@ -323,17 +330,47 @@ def generate_director_js(
     }}
 
     function findPlayerController(steamId, fallbackName) {{
-        for (let i = 1; i <= 64; i++) {{
-            const ent = mirv.getEntityFromIndex(i);
-            if (null !== ent && ent.isPlayerController()) {{
-                let sid = "";
-                let pname = "";
-                try {{ sid = String(ent.getSteamId()); }} catch (_) {{}}
-                try {{ pname = String(ent.getSanitizedPlayerName()); }} catch (_) {{}}
-                if ((steamId && sid.indexOf(steamId) !== -1) || (fallbackName && pname === fallbackName)) {{
-                    return {{ index: i, controller: ent, name: pname, steamId: sid }};
+        // Strict Two-Pass Lookup:
+        // Pass 1: Authoritative SteamID64 match ONLY (never let an earlier entity's fallbackName hijack the lookup!)
+        const wantSid = steamId ? String(steamId).trim() : "";
+        if (wantSid.length >= 10) {{
+            let fallbackCtrlMatch = null;
+            for (let i = 1; i <= 64; i++) {{
+                const ent = mirv.getEntityFromIndex(i);
+                if (null !== ent && ent.isPlayerController()) {{
+                    let sid = "";
+                    try {{ sid = String(ent.getSteamId()).trim(); }} catch (_) {{}}
+                    if (sid === wantSid || (sid && sid.indexOf(wantSid) !== -1)) {{
+                        let pname = "";
+                        try {{ pname = String(ent.getSanitizedPlayerName()); }} catch (_) {{}}
+                        const hasPawn = mirv.isHandleValid(ent.getPlayerPawnHandle());
+                        const hit = {{ index: i, controller: ent, name: pname, steamId: sid }};
+                        if (hasPawn) return hit;
+                        if (!fallbackCtrlMatch) fallbackCtrlMatch = hit;
+                    }}
                 }}
             }}
+            if (fallbackCtrlMatch) return fallbackCtrlMatch;
+        }}
+        // Pass 2: Exact sanitized name fallback ONLY when SteamID64 was unavailable or not found
+        const wantName = fallbackName ? String(fallbackName).trim() : "";
+        if (wantName.length > 0) {{
+            let fallbackNameHit = null;
+            for (let i = 1; i <= 64; i++) {{
+                const ent = mirv.getEntityFromIndex(i);
+                if (null !== ent && ent.isPlayerController()) {{
+                    let pname = "";
+                    try {{ pname = String(ent.getSanitizedPlayerName()).trim(); }} catch (_) {{}}
+                    if (pname === wantName) {{
+                        let sid = "";
+                        try {{ sid = String(ent.getSteamId()).trim(); }} catch (_) {{}}
+                        const hit = {{ index: i, controller: ent, name: pname, steamId: sid }};
+                        if (mirv.isHandleValid(ent.getPlayerPawnHandle())) return hit;
+                        if (!fallbackNameHit) fallbackNameHit = hit;
+                    }}
+                }}
+            }}
+            if (fallbackNameHit) return fallbackNameHit;
         }}
         return null;
     }}
@@ -359,6 +396,7 @@ def generate_director_js(
         if (null === localPawn) return null;
         const obsMode = localPawn.getObserverMode();
         let targetCtrlIndex = -1;
+        let targetSteamId = "";
         const targetHandle = localPawn.getObserverTargetHandle();
         if (mirv.isHandleValid(targetHandle)) {{
             const targetPawn = mirv.getEntityFromIndex(mirv.getHandleEntryIndex(targetHandle));
@@ -366,42 +404,90 @@ def generate_director_js(
                 const ctrlHandle = targetPawn.getPlayerControllerHandle();
                 if (mirv.isHandleValid(ctrlHandle)) {{
                     targetCtrlIndex = mirv.getHandleEntryIndex(ctrlHandle);
+                    const tCtrl = mirv.getEntityFromIndex(targetCtrlIndex);
+                    if (null !== tCtrl) {{
+                        try {{ targetSteamId = String(tCtrl.getSteamId()).trim(); }} catch (_) {{}}
+                    }}
                 }}
             }}
         }}
-        return {{ obsMode: obsMode, targetCtrlIndex: targetCtrlIndex }};
+        return {{ obsMode: obsMode, targetCtrlIndex: targetCtrlIndex, targetSteamId: targetSteamId }};
     }}
 
-    function ensurePovLock(take, currentTick) {{
+    function ensurePovLock(take, currentTick, fastProbe) {{
+        // Stop forcing victim POV 4 ticks before their death so ragdoll/deathcam doesn't jump to another player
         if (take.steamId !== take.ownerSteamId && currentTick >= take.killTick - 4) {{
-            return;
+            return true;
         }}
-        if (frameCounter - lastSpecCmdFrame < 7) return;
         const target = findPlayerController(take.steamId, take.playerName);
-        if (!target) return;
+        if (!target) return false;
 
         const obs = getLocalObserverState();
-        if (!obs) {{
-            mirv.exec(`spec_mode 2; spec_player ${{target.index}}`);
-            lastSpecCmdFrame = frameCounter;
-            return;
+        // Closed-Loop Learning: remember which `spec_player` command actually landed on `obs.targetCtrlIndex`!
+        if (obs && obs.targetCtrlIndex > 0 && lastIssuedSpecCmd.length > 0 && lastIssuedSpecCmd !== "spec_next") {{
+            ctrlToSpecCmd[obs.targetCtrlIndex] = lastIssuedSpecCmd;
+            if (lastIssuedForCtrl === target.index && obs.targetCtrlIndex !== target.index && ctrlToSpecCmd[target.index] === lastIssuedSpecCmd) {{
+                delete ctrlToSpecCmd[target.index];
+            }}
         }}
-        if (obs.targetCtrlIndex !== target.index) {{
-            mirv.exec(`spec_player ${{target.index}}`);
-            lastSpecCmdFrame = frameCounter;
+
+        const isTargetMatched = Boolean(
+            obs && (
+                obs.targetCtrlIndex === target.index ||
+                (take.steamId && obs.targetSteamId && obs.targetSteamId.indexOf(take.steamId) !== -1)
+            )
+        );
+
+        if (isTargetMatched) {{
+            if (obs.obsMode === 2) {{
+                return true;
+            }}
+            if (frameCounter - lastSpecCmdFrame >= 3) {{
+                const cmds = ["spec_mode 2", "spec_mode 1", "spec_mode"];
+                mirv.exec(cmds[specRetryStep % cmds.length]);
+                specRetryStep++;
+                lastSpecCmdFrame = frameCounter;
+            }}
+            return false;
         }}
-        if (obs.obsMode !== 2) {{
-            const cmds = ["spec_mode 2", "spec_mode 1", "spec_mode"];
-            mirv.exec(cmds[specRetryStep % cmds.length]);
-            specRetryStep++;
-            lastSpecCmdFrame = frameCounter;
+
+        const throttle = fastProbe ? 2 : 5;
+        if (frameCounter - lastSpecCmdFrame < throttle) return false;
+
+        let chosenCmd = "";
+        if (ctrlToSpecCmd[target.index] !== undefined) {{
+            chosenCmd = ctrlToSpecCmd[target.index];
+        }} else {{
+            // Build GOTV-offset-proof probe sequence: live sanitized name -> index-1 (5EGOTV slot 1 offset) -> index -> index+1 -> full 1..16 sweep -> spec_next
+            const cands = [];
+            const cleanLiveName = (target.name || "").replace(/["\\\\;\\r\\n]/g, "").trim();
+            if (cleanLiveName.length > 0 && /^[\\x20-\\x7E]+$/.test(cleanLiveName)) {{
+                cands.push(`spec_player "${{cleanLiveName}}"`);
+            }}
+            if (target.index > 1) cands.push(`spec_player ${{target.index - 1}}`);
+            cands.push(`spec_player ${{target.index}}`);
+            cands.push(`spec_player ${{target.index + 1}}`);
+            for (let s = 1; s <= 16; s++) {{
+                if (s !== target.index - 1 && s !== target.index && s !== target.index + 1) {{
+                    cands.push(`spec_player ${{s}}`);
+                }}
+            }}
+            cands.push("spec_next");
+            chosenCmd = cands[specProbeCursor % cands.length];
+            specProbeCursor++;
         }}
+
+        lastIssuedSpecCmd = chosenCmd;
+        lastIssuedForCtrl = target.index;
+        lastSpecCmdFrame = frameCounter;
+        mirv.exec(`${{chosenCmd}}; spec_mode 2`);
+        return false;
     }}
 
     function ensureRoamingMode(take) {{
         if (frameCounter - lastSpecCmdFrame < 7) return;
         const obs = getLocalObserverState();
-        const owner = findPlayerController(take.ownerSteamId, take.playerName);
+        const owner = findPlayerController(take.ownerSteamId, take.ownerName || "");
         if (!obs || (obs.obsMode === 2 && (!owner || obs.targetCtrlIndex === owner.index))) {{
             const cmds = ["spec_mode 5", "spec_mode 4", "spec_mode 3", "spec_mode"];
             mirv.exec(cmds[specRetryStep % cmds.length]);
@@ -427,7 +513,7 @@ def generate_director_js(
     }}
 
     function updateOwnerTrail(take) {{
-        const sample = sampleEntityEyePose(take.ownerSteamId, take.playerName);
+        const sample = sampleEntityEyePose(take.ownerSteamId, take.ownerName || "");
         if (!sample) return null;
         trail.push(sample);
         if (trail.length > 180) trail.shift();
@@ -1251,6 +1337,10 @@ def generate_director_js(
             log(`PROGRESS [${{takeIndex + 1}}/${{TAKES.length}}] ${{take.name}} (mode=${{take.mode}})`);
             trail = [];
             camState = null;
+            specProbeCursor = 0;
+            lastIssuedSpecCmd = "";
+            lastIssuedForCtrl = -1;
+            prerollSlowedForLock = false;
             applyDeathmsgOwner(take.ownerSteamId);
             hideDemoAndPerfPanoramaPanels();
             enforceCleanCvarsEveryFrame();
@@ -1325,9 +1415,9 @@ def generate_director_js(
         }}
 
         if (phase === "FASTFORWARD") {{
-            if (take.mode === "POV") ensurePovLock(take, tick);
+            if (take.mode === "POV") ensurePovLock(take, tick, true);
             else ensureRoamingMode(take);
-            if (tick >= take.startTick - 40) {{
+            if (tick >= take.startTick - 44) {{
                 mirv.exec("demo_timescale 1");
                 phase = "PREROLL";
             }}
@@ -1335,12 +1425,31 @@ def generate_director_js(
         }}
 
         if (phase === "PREROLL") {{
-            if (take.mode === "POV") ensurePovLock(take, tick);
-            else ensureRoamingMode(take);
+            let povLocked = true;
+            if (take.mode === "POV") {{
+                povLocked = ensurePovLock(take, tick, true);
+                if (!povLocked && tick >= take.startTick - 10 && tick < take.startTick + 10) {{
+                    if (!prerollSlowedForLock) {{
+                        mirv.exec("demo_timescale 0.2");
+                        prerollSlowedForLock = true;
+                    }}
+                }} else if (prerollSlowedForLock) {{
+                    mirv.exec("demo_timescale 1");
+                    prerollSlowedForLock = false;
+                }}
+            }} else {{
+                ensureRoamingMode(take);
+            }}
 
-            if (tick >= take.startTick) {{
+            if (tick >= take.startTick && (povLocked || tick >= take.startTick + 10)) {{
+                if (prerollSlowedForLock) {{
+                    mirv.exec("demo_timescale 1");
+                    prerollSlowedForLock = false;
+                }}
                 enforceCleanCvarsEveryFrame();
-                log(`>>> RECORD START: ${{take.name}} at tick=${{tick}} <<<`);
+                const obsNow = getLocalObserverState();
+                const lockTag = (take.mode === "POV" && obsNow) ? ` [obsCtrl=${{obsNow.targetCtrlIndex}} obsSid=${{obsNow.targetSteamId}}]` : "";
+                log(`>>> RECORD START: ${{take.name}} at tick=${{tick}}${{lockTag}} <<<`);
                 mirv.exec("mirv_streams record start");
                 phase = "RECORDING";
             }}
@@ -1348,7 +1457,7 @@ def generate_director_js(
         }}
 
         if (phase === "RECORDING") {{
-            if (take.mode === "POV") ensurePovLock(take, tick);
+            if (take.mode === "POV") ensurePovLock(take, tick, false);
             else ensureRoamingMode(take);
 
             if (tick >= take.endTick) {{

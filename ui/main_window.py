@@ -2005,6 +2005,19 @@ class AutoFragmovieApp(ctk.CTk):
             )
 
     def _on_filter_changed(self):
+        # When user locks filter onto a specific player ID, prune any checked highlights belonging to other players!
+        sel_sid = getattr(self, "_player_label_to_sid", {}).get(self.var_player_filter.get())
+        if sel_sid and self.analysis:
+            hl_by_id = {h.highlight_id: h for h in self.analysis.highlights}
+            self._selected_ids = {
+                hid for hid in self._selected_ids
+                if hid in hl_by_id and hl_by_id[hid].player_steamid == sel_sid
+            }
+            if not self._selected_ids:
+                p_hls = [h for h in self.analysis.highlights if h.player_steamid == sel_sid]
+                if p_hls:
+                    best_p = max(p_hls, key=lambda x: x.score)
+                    self._selected_ids.add(best_p.highlight_id)
         self._cur_page = 0
         self._apply_highlight_filters()
 
@@ -2340,9 +2353,10 @@ class AutoFragmovieApp(ctk.CTk):
             ):
                 return
 
+        sel_sid = getattr(self, "_player_label_to_sid", {}).get(self.var_player_filter.get())
         selected_hls = [
             hl for hl in self.analysis.highlights
-            if hl.highlight_id in self._selected_ids
+            if hl.highlight_id in self._selected_ids and (not sel_sid or hl.player_steamid == sel_sid)
         ]
         selected_hls.sort(key=lambda h: (h.round_num, h.kills[0]["tick"]))
 
