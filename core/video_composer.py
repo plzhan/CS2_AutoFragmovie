@@ -1567,7 +1567,15 @@ def compose_export_pipeline(
         players_set = {p.highlight.player_name for p in plans}
         who_tag = safe_name(next(iter(players_set))) if len(players_set) == 1 else "全场多玩家"
         map_tag = plans[0].highlight.map_name
-        merged_name = f"{map_tag}_{who_tag}_3K+高光合集_共{n_plans}段{style_file_tag}_{ts_tag}.mp4"
+        min_kc = min(p.highlight.kill_count for p in plans)
+        max_kc = max(p.highlight.kill_count for p in plans)
+        if min_kc >= 3:
+            coll_tag = "3K+高光合集"
+        elif max_kc <= 2 and all(p.highlight.is_preaim_or_entry for p in plans):
+            coll_tag = "预瞄突破高光合集"
+        else:
+            coll_tag = "战术高光合集"
+        merged_name = f"{map_tag}_{who_tag}_{coll_tag}_共{n_plans}段{style_file_tag}_{ts_tag}.mp4"
         merged_path = output_dir / merged_name
 
         if bridges:

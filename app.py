@@ -113,7 +113,11 @@ def _run_frozen_self_test() -> int:
 
 
 def _run_live_capture_verification(demo_arg: str) -> int:
-    """Headless end-to-end verification of the frozen EXE inside a Chinese directory (`export_mode='merge'` + `bridge_01`)."""
+    """
+    Headless end-to-end v2.1 verification of the frozen EXE inside a Chinese directory:
+    Tests 1K Pre-Aim Entry Breakthrough (`enemy_pov_mode='force'`) + Multi-Kill (`enemy_pov_mode='off'`)
+    with `export_mode='both'` (standalone 1K MP4 + standalone Multi-Kill MP4 + 3D Bridge Merged MP4).
+    """
     import traceback
     from core.config import OUTPUTS_DIR, clean_temp_cache, discover_cs2_root
     from core.demo_analyzer import analyze_demo
@@ -133,24 +137,42 @@ def _run_live_capture_verification(demo_arg: str) -> int:
         cs2_root = discover_cs2_root()
         assert cs2_root is not None, "CS2 root not found"
         res = analyze_demo(Path(demo_arg), log_cb=_log)
-        plz_hls = [h for h in res.highlights if h.player_name == "plzhan"]
-        chosen = [plz_hls[0], plz_hls[-1]] if len(plz_hls) >= 2 else res.highlights[:2]
-        dcfg = DirectorConfig.from_style_template("mvp_blockbuster")
+        plz_1k_pre = [h for h in res.highlights if h.player_name == "plzhan" and h.kill_count == 1 and h.is_preaim_or_entry]
+        if not plz_1k_pre:
+            plz_1k_pre = [h for h in res.highlights if h.kill_count == 1 and h.is_preaim_or_entry]
+        plz_2k_or_multi = [h for h in res.highlights if h.player_name == "plzhan" and h.kill_count >= 2 and h.is_preaim_or_entry]
+        if not plz_2k_or_multi:
+            plz_2k_or_multi = [h for h in res.highlights if h.player_name == "plzhan" and h.kill_count >= 3]
+
+        node_a = plz_1k_pre[0]
+        node_b = next((h for h in plz_2k_or_multi if h.round_num != node_a.round_num), res.highlights[-1])
+        chosen = sorted([node_a, node_b], key=lambda h: (h.round_num, h.kills[0]["tick"]))
+
+        dcfg = DirectorConfig.from_style_template("classic_tactical")
         mvp_hl = max(chosen, key=lambda h: h.score)
 
-        plans = [
-            build_round_edit_plan(
+        plans = []
+        for i, hl in enumerate(chosen):
+            # Explicitly test per-card Victim POV force on the 1K pre-aim node and off on the second node!
+            ep_mode = "force" if hl.kill_count == 1 else "off"
+            pl = build_round_edit_plan(
                 hl=hl,
-                prefix=f"r{hl.round_num:02d}_p{i + 1}",
-                enable_enemy_pov=dcfg.enable_enemy_pov,
+                prefix=f"v21_r{hl.round_num:02d}_p{i + 1}",
+                enable_enemy_pov=(ep_mode != "off"),
                 enable_3d_cam=dcfg.has_any_3d_cam,
                 slowmo_factor=dcfg.slowmo_factor,
                 director_cfg=dcfg,
                 nav_graph=res.nav_graph,
                 is_match_mvp=(hl.highlight_id == mvp_hl.highlight_id),
+                enemy_pov_mode=ep_mode,
             )
-            for i, hl in enumerate(chosen)
-        ]
+            if ep_mode == "force":
+                assert any(s.kind == "ENEMY" for s in pl.segments), f"Forced Victim POV missing on {hl.highlight_id}"
+            else:
+                assert not any(s.kind == "ENEMY" for s in pl.segments), f"Disabled Victim POV leaked on {hl.highlight_id}"
+            plans.append(pl)
+            _log(f"PLAN [{i + 1}] {hl.highlight_id} ({hl.badge_title}) ep_mode={ep_mode} segs={[s.kind for s in pl.segments]}")
+
         bridges = build_inter_multikill_bridges(
             nav_graph=res.nav_graph,
             plans=plans,
@@ -164,7 +186,7 @@ def _run_live_capture_verification(demo_arg: str) -> int:
             inter_bridges=bridges,
             capture_fps=60,
             resolution_mode="game_stretched_1080p",
-            export_mode="merge",
+            export_mode="both",
             log_cb=_log,
         )
         outs = compose_export_pipeline(
@@ -172,7 +194,7 @@ def _run_live_capture_verification(demo_arg: str) -> int:
             exact_start_ticks=ticks,
             output_dir=OUTPUTS_DIR,
             inter_bridges=bridges,
-            export_mode="merge",
+            export_mode="both",
             capture_fps=60,
             resolution_mode="game_stretched_1080p",
             output_crf=16,
@@ -180,9 +202,9 @@ def _run_live_capture_verification(demo_arg: str) -> int:
             auto_clean=True,
             log_cb=_log,
         )
-        assert outs and outs[0].exists() and outs[0].stat().st_size > 1_000_000, f"Output invalid: {outs}"
-        summary = f"LIVE_CN_FROZEN_VERIFY_OK -> {outs[0]} ({outs[0].stat().st_size / 1048576:.2f} MB)"
-        _log(summary)
+        assert len(outs) == 3 and all(p.exists() and p.stat().st_size > 500_000 for p in outs), f"Outputs invalid: {outs}"
+        for p in outs:
+            _log(f"LIVE_V21_OUT -> {p} ({p.stat().st_size / 1048576:.2f} MB)")
         clean_temp_cache(keep_extracted_dem=False)
         ok_file.parent.mkdir(parents=True, exist_ok=True)
         ok_file.write_text("\n".join(logs) + "\n", encoding="utf-8")

@@ -34,9 +34,12 @@ class PlayerSummary:
     kills: int = 0
     deaths: int = 0
     headshots: int = 0
+    k1_count: int = 0
+    k2_count: int = 0
     k3_count: int = 0
     k4_count: int = 0
     k5_count: int = 0
+    preaim_entry_count: int = 0
 
     @property
     def display_name(self) -> str:
@@ -52,6 +55,10 @@ class PlayerSummary:
     @property
     def multikill_total(self) -> int:
         return self.k3_count + self.k4_count + self.k5_count
+
+    @property
+    def total_nodes(self) -> int:
+        return self.k1_count + self.k2_count + self.k3_count + self.k4_count + self.k5_count
 
 
 @dataclass
@@ -77,6 +84,11 @@ class MultiKillHighlight:
     last_teammate_death: dict | None = None
     min_hp: int = 100
     score: float = 0.0
+    tactical_tags: list[str] = field(default_factory=list)
+    is_preaim_peek: bool = False
+    is_entry_clear: bool = False
+    is_opening_pick: bool = False
+    is_onetap: bool = False
     opening_tick: int = 0
     opening_pos: tuple[float, float, float] = (0.0, 0.0, 0.0)
     opening_angles: tuple[float, float] = (0.0, 0.0)
@@ -89,20 +101,48 @@ class MultiKillHighlight:
     global_cam_profile: dict = field(default_factory=dict)
 
     @property
+    def is_preaim_or_entry(self) -> bool:
+        return bool(self.is_preaim_peek or self.is_entry_clear)
+
+    @property
+    def is_tactical_featured(self) -> bool:
+        """True for all 3K+ multi-kills AND tactical highlight 1K/2K nodes (pre-aim, entry clear, opening pick, 1-tap, clutch, dual-HS)."""
+        if self.kill_count >= 3:
+            return True
+        if self.is_preaim_or_entry or self.is_opening_pick or self.is_onetap or self.is_clutch:
+            return True
+        if self.kill_count == 2 and self.headshot_count == 2:
+            return True
+        if any(k.get("noscope") or k.get("thrusmoke") for k in self.kills):
+            return True
+        return False
+
+    @property
     def hs_rate_str(self) -> str:
         pct = int(round(self.headshot_count * 100.0 / max(1, self.kill_count)))
         return f"{self.headshot_count}/{self.kill_count} ({pct}% HS)"
 
     @property
     def badge_title(self) -> str:
-        k_tag = {3: "三杀 3K", 4: "四杀 4K", 5: "五杀 ACE"}.get(self.kill_count, f"{self.kill_count}杀")
+        k_tag = {
+            1: "单杀 1K",
+            2: "双杀 2K",
+            3: "三杀 3K",
+            4: "四杀 4K",
+            5: "五杀 ACE",
+        }.get(self.kill_count, f"{self.kill_count}杀")
         tags = [k_tag]
-        if self.is_pistol_round:
+        for t in self.tactical_tags[:3]:
+            if t not in tags:
+                tags.append(t)
+        if self.is_pistol_round and "手枪局" not in tags:
             tags.append("手枪局")
-        if self.headshot_count == self.kill_count:
+        if self.headshot_count == self.kill_count and self.kill_count >= 2 and "全爆头" not in tags:
             tags.append("全爆头")
-        if self.is_clutch and self.clutch_v_count >= 2:
-            tags.append(f"1v{self.clutch_v_count}残局")
+        if self.is_clutch and self.clutch_v_count >= 1:
+            c_lbl = f"1v{self.clutch_v_count}残局"
+            if c_lbl not in tags:
+                tags.append(c_lbl)
         if self.min_hp <= 25:
             tags.append(f"{self.min_hp}血极限")
         return " · ".join(tags)
@@ -805,17 +845,32 @@ def _build_map_nav_and_highlight_openings(
 
     hl_open_ticks: dict[str, int] = {}
     hl_orb_entry_ticks: dict[str, int] = {}
+    kin_off_15 = max(12, int(round(tickrate * 1.45)))
+    kin_off_08 = max(8, int(round(tickrate * 0.85)))
+    kin_off_03 = max(4, int(round(tickrate * 0.30)))
+    kin_off_01 = max(2, int(round(tickrate * 0.14)))
+
     for hl in highlights:
         k1_t = hl.kills[0]["tick"]
-        op_t = max(hl.round_start_tick + 32, max(hl.round_freeze_tick - int(tickrate * 0.6), k1_t - int(round(tickrate * 1.08))))
-        # Sample player's actual position ~1.75s before `op_t` (where inter-multikill flight catches the moving player!)
+        # Give 1K / 2K nodes an earlier opening probe (~1.72s before shot) so 3D camera handovers preserve
+        # the protagonist's corner-clearing & crosshair pre-aim approach!
+        lead_open_sec = 1.72 if hl.kill_count <= 2 else 1.08
+        op_t = max(hl.round_start_tick + 32, max(hl.round_freeze_tick - int(tickrate * 0.6), k1_t - int(round(tickrate * lead_open_sec))))
         oe_t = max(hl.round_start_tick + 32, op_t - int(round(tickrate * 1.75)))
+        # Also sample standard 1.08s opening tick as fallback
+        op_t_std = max(hl.round_start_tick + 32, max(hl.round_freeze_tick - int(tickrate * 0.6), k1_t - int(round(tickrate * 1.08))))
         hl.opening_tick = op_t
         hl.orbit_entry_tick = oe_t
         hl_open_ticks[hl.highlight_id] = op_t
         hl_orb_entry_ticks[hl.highlight_id] = oe_t
         sample_ticks.add(op_t)
         sample_ticks.add(oe_t)
+        sample_ticks.add(op_t_std)
+
+        for k in hl.kills:
+            kt = int(k["tick"])
+            for off in (0, kin_off_01, kin_off_03, kin_off_08, kin_off_15):
+                sample_ticks.add(max(1, kt - off))
 
     if not sample_ticks:
         return MapWalkedNavGraph({}, {})
@@ -831,36 +886,163 @@ def _build_map_nav_and_highlight_openings(
     if df.empty:
         return MapWalkedNavGraph({}, {})
 
-    # 1) Populate each highlight's exact opening & orbit-handover eye position/angles
-    df_sid_str = df["steamid"].astype(str).str.strip()
+    # Build O(1) (tick, steamid) -> (X, Y, Z, pitch, yaw) lookup table (eliminates O(N^2) DataFrame scans!)
+    tick_sid_map: dict[tuple[int, str], tuple[float, float, float, float, float]] = {}
+    t_col = df["tick"].to_numpy(dtype=np.int64).tolist()
+    s_col = df["steamid"].astype(str).str.strip().tolist()
+    x_col = df["X"].fillna(0.0).to_numpy(dtype=np.float64).tolist()
+    y_col = df["Y"].fillna(0.0).to_numpy(dtype=np.float64).tolist()
+    z_col = df["Z"].fillna(0.0).to_numpy(dtype=np.float64).tolist()
+    p_col = df["pitch"].fillna(0.0).to_numpy(dtype=np.float64).tolist()
+    w_col = df["yaw"].fillna(0.0).to_numpy(dtype=np.float64).tolist()
+    for tk_v, sid_v, xv, yv, zv, pv, wv in zip(t_col, s_col, x_col, y_col, z_col, p_col, w_col):
+        if sid_v:
+            tick_sid_map[(tk_v, sid_v)] = (xv, yv, zv, pv, wv)
+
+    def _ang_diff_deg(a: float, b: float) -> float:
+        return abs(((a - b + 180.0) % 360.0) - 180.0)
+
+    # 1) Evaluate per-kill Pre-Aim / Angle-Clearing Entry Breakthrough kinematics & populate opening poses
     for hl in highlights:
+        has_preaim = False
+        has_entry_clear = False
+        has_opening = False
+        has_onetap = False
+
+        for k in hl.kills:
+            kt = int(k["tick"])
+            asid = hl.player_steamid
+            vsid = str(k.get("victim_steamid", "") or "")
+
+            p15 = tick_sid_map.get((max(1, kt - kin_off_15), asid))
+            p08 = tick_sid_map.get((max(1, kt - kin_off_08), asid))
+            p03 = tick_sid_map.get((max(1, kt - kin_off_03), asid))
+            p01 = tick_sid_map.get((max(1, kt - kin_off_01), asid))
+            p00 = tick_sid_map.get((kt, asid)) or (
+                k["attacker_pos"][0],
+                k["attacker_pos"][1],
+                k["attacker_pos"][2],
+                k["attacker_angles"][0],
+                k["attacker_angles"][1],
+            )
+            v08 = tick_sid_map.get((max(1, kt - kin_off_08), vsid))
+            v00 = tick_sid_map.get((kt, vsid)) or (
+                k["victim_pos"][0],
+                k["victim_pos"][1],
+                k["victim_pos"][2],
+                k["victim_angles"][0],
+                k["victim_angles"][1],
+            )
+
+            disp_15 = math.hypot(p00[0] - p15[0], p00[1] - p15[1]) if p15 else 0.0
+            disp_08 = math.hypot(p00[0] - p08[0], p00[1] - p08[1]) if p08 else 0.0
+            vic_disp_08 = math.hypot(v00[0] - v08[0], v00[1] - v08[1]) if v08 else 99.0
+
+            los_yaw = math.degrees(math.atan2(v00[1] - p00[1], v00[0] - p00[0]))
+            ux = math.cos(math.radians(los_yaw))
+            uy = math.sin(math.radians(los_yaw))
+            lat_peek_08 = abs(-(p00[0] - p08[0]) * uy + (p00[1] - p08[1]) * ux) if p08 else 0.0
+
+            preaim_err_03 = _ang_diff_deg(p03[4], los_yaw) if p03 else 99.0
+            preaim_err_01 = _ang_diff_deg(p01[4], los_yaw) if p01 else 99.0
+            clear_sweep = 0.0
+            if p15 and p08 and p03:
+                clear_sweep = max(
+                    _ang_diff_deg(p15[4], p08[4]),
+                    _ang_diff_deg(p08[4], p03[4]),
+                    _ang_diff_deg(p15[4], p03[4]),
+                )
+
+            ttk_s = float(k.get("ttk_sec", 0.0))
+            rk_ord = int(k.get("round_kill_order", 99))
+            is_hs = bool(k.get("headshot", False))
+            blind_or_smoke = bool(k.get("attackerblind", False) or k.get("thrusmoke", False))
+
+            # (A) Pre-Aim Peek ('预瞄秒杀'): actively swinging/peeking with crosshair pre-placed before shot & crisp TTK
+            k_preaim = (
+                (not blind_or_smoke)
+                and (lat_peek_08 >= 36.0 or disp_15 >= 92.0)
+                and (preaim_err_03 <= 15.0)
+                and (ttk_s <= 0.26)
+                and (is_hs or ttk_s <= 0.14)
+            )
+            # (B) Angle-Clearing Breakthrough ('搜点突破'): pushing into contested territory with multi-angle sweep
+            #     or dry-swinging & deleting a stationary angle-holding defender with crisp TTK!
+            k_entry_clear = (not blind_or_smoke) and (ttk_s <= 0.38) and (
+                (
+                    disp_15 >= 115.0
+                    and (lat_peek_08 >= 38.0 or disp_08 >= 68.0)
+                    and (
+                        (22.0 <= clear_sweep <= 138.0 and preaim_err_01 <= 16.0)
+                        or (vic_disp_08 <= 48.0 and (is_hs or preaim_err_03 <= 18.0))
+                    )
+                )
+                or (rk_ord <= 2 and hl.team_side == "T" and disp_15 >= 130.0 and lat_peek_08 >= 32.0 and (is_hs or ttk_s <= 0.24))
+            )
+            # (C) Round Opening Pick ('首杀破点'): crisp first blood breaking open the 5v5 round
+            k_opening = (rk_ord == 1) and (ttk_s <= 0.32) and (disp_15 >= 65.0 or is_hs or k.get("noscope", False))
+            # (D) Instant One-Tap Headshot ('一发秒头')
+            k_onetap = is_hs and (ttk_s <= 0.05) and (not k.get("thrusmoke", False))
+
+            k["is_preaim_peek"] = k_preaim
+            k["is_entry_clear"] = k_entry_clear
+            k["is_opening_pick"] = k_opening
+            k["is_onetap"] = k_onetap
+            k["is_preaim_entry"] = bool(k_preaim or k_entry_clear)
+            k["atk_disp_15"] = round(disp_15, 1)
+            k["lat_peek_08"] = round(lat_peek_08, 1)
+            k["preaim_err_deg"] = round(preaim_err_03, 1)
+            k["clear_sweep_deg"] = round(clear_sweep, 1)
+
+            has_preaim = has_preaim or k_preaim
+            has_entry_clear = has_entry_clear or k_entry_clear
+            has_opening = has_opening or k_opening
+            has_onetap = has_onetap or k_onetap
+
+        hl.is_preaim_peek = has_preaim
+        hl.is_entry_clear = has_entry_clear
+        hl.is_opening_pick = has_opening
+        hl.is_onetap = has_onetap
+
+        ttags: list[str] = []
+        if has_preaim and has_entry_clear:
+            ttags.append("预瞄搜点突破")
+        elif has_preaim:
+            ttags.append("预瞄秒杀")
+        elif has_entry_clear:
+            ttags.append("搜点突破")
+        if has_opening:
+            ttags.append("首杀破点")
+        if has_onetap and "一发秒头" not in ttags:
+            ttags.append("一发秒头")
+        if any(k.get("noscope") for k in hl.kills):
+            ttags.append("盲狙/瞬狙")
+        hl.tactical_tags = ttags
+
+        # Enrich highlight score with tactical breakthrough value
+        tactical_bonus = (
+            (44.0 if has_preaim else 0.0)
+            + (40.0 if has_entry_clear else 0.0)
+            + (26.0 if has_opening else 0.0)
+            + (22.0 if has_onetap else 0.0)
+        )
+        hl.score = round(hl.score + tactical_bonus, 1)
+
         op_t = hl_open_ticks[hl.highlight_id]
         oe_t = hl_orb_entry_ticks[hl.highlight_id]
         k0 = hl.kills[0]
-        sub = df[(df["tick"] == op_t) & (df_sid_str == hl.player_steamid)]
-        if not sub.empty:
-            r0 = sub.iloc[0]
-            ox = _safe_float(r0.get("X"), k0["attacker_pos"][0])
-            oy = _safe_float(r0.get("Y"), k0["attacker_pos"][1])
-            oz = _safe_float(r0.get("Z"), k0["attacker_pos"][2]) + 64.0
-            opitch = _safe_float(r0.get("pitch"), k0["attacker_angles"][0])
-            oyaw = _safe_float(r0.get("yaw"), k0["attacker_angles"][1])
-            hl.opening_pos = (ox, oy, oz)
-            hl.opening_angles = (opitch, oyaw)
+        r0 = tick_sid_map.get((op_t, hl.player_steamid))
+        if r0 is not None and (abs(r0[0]) + abs(r0[1]) > 1.0):
+            hl.opening_pos = (r0[0], r0[1], r0[2] + 64.0)
+            hl.opening_angles = (r0[3], r0[4])
         else:
             hl.opening_pos = (k0["attacker_pos"][0], k0["attacker_pos"][1], k0["attacker_pos"][2] + 64.0)
             hl.opening_angles = k0["attacker_angles"]
 
-        sub_oe = df[(df["tick"] == oe_t) & (df_sid_str == hl.player_steamid)]
-        if not sub_oe.empty:
-            r1 = sub_oe.iloc[0]
-            ex = _safe_float(r1.get("X"), hl.opening_pos[0])
-            ey = _safe_float(r1.get("Y"), hl.opening_pos[1])
-            ez = _safe_float(r1.get("Z"), hl.opening_pos[2] - 64.0) + 64.0
-            epitch = _safe_float(r1.get("pitch"), hl.opening_angles[0])
-            eyaw = _safe_float(r1.get("yaw"), hl.opening_angles[1])
-            hl.orbit_entry_pos = (ex, ey, ez)
-            hl.orbit_entry_angles = (epitch, eyaw)
+        r1 = tick_sid_map.get((oe_t, hl.player_steamid))
+        if r1 is not None and (abs(r1[0]) + abs(r1[1]) > 1.0):
+            hl.orbit_entry_pos = (r1[0], r1[1], r1[2] + 64.0)
+            hl.orbit_entry_angles = (r1[3], r1[4])
         else:
             hl.orbit_entry_pos = hl.opening_pos
             hl.orbit_entry_angles = hl.opening_angles
@@ -1155,8 +1337,9 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
                     team_rosters[tn].add(sid)
 
         # Update overall K/D/HS stats & group enemy kills per attacker in this round
-        round_kills_by_attacker: dict[str, list[pd.Series]] = {}
+        round_kills_by_attacker: dict[str, list[tuple[int, pd.Series]]] = {}
         seen_victims_in_round: set[str] = set()
+        round_valid_kill_order = 0
         for _, drow in seg_deaths.iterrows():
             atk_sid = str(drow.get("attacker_steamid", "") or "").strip()
             vic_sid = str(drow.get("user_steamid", "") or "").strip()
@@ -1176,21 +1359,29 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
                 and atk_sid.lower() != "nan"
                 and (atk_team == 0 or vic_team == 0 or atk_team != vic_team)
             ):
+                round_valid_kill_order += 1
                 if atk_sid not in players_map:
                     nm = str(drow.get("attacker_name", atk_sid)).strip()
                     players_map[atk_sid] = PlayerSummary(steamid=atk_sid, primary_name=nm, team_num=atk_team)
                 players_map[atk_sid].kills += 1
                 if not pd.isna(drow.get("headshot")) and bool(drow.get("headshot", False)):
                     players_map[atk_sid].headshots += 1
-                round_kills_by_attacker.setdefault(atk_sid, []).append(drow)
+                round_kills_by_attacker.setdefault(atk_sid, []).append((round_valid_kill_order, drow))
 
-        # Inspect all 3K / 4K / 5K highlights in this round!
-        for atk_sid, krows in round_kills_by_attacker.items():
-            k_cnt = len(krows)
-            if k_cnt < 3:
+        # Inspect all 1K / 2K / 3K / 4K / 5K tactical nodes in this round!
+        used_round_ids: set[str] = set()
+        for atk_sid, k_items in round_kills_by_attacker.items():
+            k_cnt = len(k_items)
+            if k_cnt < 1:
                 continue
+            krows = [it[1] for it in k_items]
+            k_orders = [it[0] for it in k_items]
             ps = players_map[atk_sid]
-            if k_cnt == 3:
+            if k_cnt == 1:
+                ps.k1_count += 1
+            elif k_cnt == 2:
+                ps.k2_count += 1
+            elif k_cnt == 3:
                 ps.k3_count += 1
             elif k_cnt == 4:
                 ps.k4_count += 1
@@ -1201,7 +1392,7 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
             enemy_team = 3 if atk_team == 2 else 2
             team_side = "T" if atk_team == 2 else "CT"
 
-            # Detect 1vN clutch state across chronological round deaths
+            # Detect 1vN (including 1v1 & 1v2!) clutch wins across chronological round deaths
             alive_allies = set(team_rosters.get(atk_team, set())) or {atk_sid}
             alive_enemies = set(team_rosters.get(enemy_team, set()))
             if len(alive_enemies) < k_cnt:
@@ -1212,24 +1403,34 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
             clutch_v_count = 0
             clutch_start_tick = 0
             last_ally_death = None
+            last_atk_kill_tick = _safe_int(krows[-1]["tick"], 0)
 
             for _, drow in seg_deaths.iterrows():
                 v_sid = str(drow.get("user_steamid", "") or "").strip()
                 dtick = _safe_int(drow["tick"], 0)
                 if v_sid in alive_allies and v_sid != atk_sid:
                     alive_allies.discard(v_sid)
-                    if len(alive_allies) == 1 and atk_sid in alive_allies and len(alive_enemies) >= 2 and not is_clutch:
-                        is_clutch = True
-                        clutch_v_count = len(alive_enemies)
-                        clutch_start_tick = dtick
-                        last_ally_death = {
-                            "tick": dtick,
-                            "ally_name": str(drow.get("user_name", "") or ""),
-                            "killer_name": str(drow.get("attacker_name", "") or ""),
-                            "X": _safe_float(drow.get("user_X"), 0.0),
-                            "Y": _safe_float(drow.get("user_Y"), 0.0),
-                            "Z": _safe_float(drow.get("user_Z"), 0.0),
-                        }
+                    min_en_for_clutch = 1 if k_cnt == 1 else 2
+                    if (
+                        len(alive_allies) == 1
+                        and atk_sid in alive_allies
+                        and len(alive_enemies) >= min_en_for_clutch
+                        and last_atk_kill_tick > dtick
+                        and not is_clutch
+                    ):
+                        # Only count 1v1 on 1K if attacker eliminated the very last standing enemy (1v1 clutch win!)
+                        if len(alive_enemies) >= 2 or (k_cnt == 1 and len(alive_enemies) == 1):
+                            is_clutch = True
+                            clutch_v_count = len(alive_enemies)
+                            clutch_start_tick = dtick
+                            last_ally_death = {
+                                "tick": dtick,
+                                "ally_name": str(drow.get("user_name", "") or ""),
+                                "killer_name": str(drow.get("attacker_name", "") or ""),
+                                "X": _safe_float(drow.get("user_X"), 0.0),
+                                "Y": _safe_float(drow.get("user_Y"), 0.0),
+                                "Z": _safe_float(drow.get("user_Z"), 0.0),
+                            }
                 elif v_sid in alive_enemies:
                     alive_enemies.discard(v_sid)
 
@@ -1240,6 +1441,7 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
             min_hp = 100
 
             for idx_k, kr in enumerate(krows):
+                rk_order = k_orders[idx_k]
                 kt = _safe_int(kr["tick"], 0)
                 v_sid = str(kr.get("user_steamid", "") or "").strip()
                 v_name = players_map[v_sid].primary_name if v_sid in players_map else str(kr.get("user_name", "Enemy") or "Enemy")
@@ -1265,9 +1467,10 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
                 vyaw = _safe_float(kr.get("user_yaw"), 0.0)
                 vpitch = _safe_float(kr.get("user_pitch"), 0.0)
 
-                # Check if victim damaged attacker within 2.5s before this kill
+                # Check pre-damage & attacker's Time-To-Kill (TTK) within 2.5s before this kill
                 pre_dmg = 0
-                if not seg_hurts.empty and "attacker_name" in seg_hurts.columns:
+                first_atk_hit_tick = kt
+                if not seg_hurts.empty:
                     sub_h = seg_hurts[(seg_hurts["tick"] >= kt - int(tickrate * 2.5)) & (seg_hurts["tick"] <= kt)]
                     for _, hr in sub_h.iterrows():
                         h_atk = str(hr.get("attacker_steamid", hr.get("attacker_name", "")) or "")
@@ -1276,6 +1479,13 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
                             atk_sid in h_vic or str(kr.get("attacker_name", "")) == h_vic
                         ):
                             pre_dmg += _safe_int(hr.get("dmg_health", 0), 0)
+                        elif (atk_sid in h_atk or str(kr.get("attacker_name", "")) == h_atk) and (
+                            v_sid and v_sid in h_vic or str(kr.get("user_name", "")) == h_vic
+                        ):
+                            ht = _safe_int(hr.get("tick", kt), kt)
+                            if kt - int(tickrate * 1.6) <= ht < first_atk_hit_tick:
+                                first_atk_hit_tick = ht
+                ttk_sec = max(0.0, (kt - first_atk_hit_tick) / max(1.0, tickrate))
 
                 callout = lookup_callout(map_name, vx, vy, vz) or lookup_callout(map_name, ax, ay, az)
 
@@ -1285,7 +1495,9 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
 
                 kills_data.append({
                     "kill_index": idx_k + 1,
+                    "round_kill_order": rk_order,
                     "tick": kt,
+                    "ttk_sec": round(ttk_sec, 3),
                     "victim_steamid": v_sid,
                     "victim_name": v_name,
                     "weapon": wpn,
@@ -1308,19 +1520,23 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
                 })
 
             is_pistol = human_round in (1, 13)
-            # Deterministic Highlight Excitingness Score
+            # Base Deterministic Highlight Excitingness Score (enriched further with Pre-Aim/Entry kinematics below)
             score = (
                 k_cnt * 100.0
                 + hs_cnt * 28.0
-                + (45.0 if hs_cnt == k_cnt else 0.0)
-                + (35.0 if is_pistol else 0.0)
+                + (45.0 if (hs_cnt == k_cnt and k_cnt >= 2) else (18.0 if hs_cnt == 1 and k_cnt == 1 else 0.0))
+                + (35.0 if (is_pistol and k_cnt >= 2) else (15.0 if is_pistol else 0.0))
                 + (clutch_v_count * 40.0 if is_clutch else 0.0)
                 + (35.0 if min_hp <= 20 else (15.0 if min_hp <= 40 else 0.0))
             )
 
+            base_hid = f"R{human_round:02d}_{ps.primary_name}_{k_cnt}K"
+            hid = base_hid if base_hid not in used_round_ids else f"{base_hid}_{atk_sid[-4:]}"
+            used_round_ids.add(hid)
+
             highlights.append(
                 MultiKillHighlight(
-                    highlight_id=f"R{human_round:02d}_{ps.primary_name}_{k_cnt}K",
+                    highlight_id=hid,
                     round_num=human_round,
                     round_start_tick=t0,
                     round_freeze_tick=fe_tick,
@@ -1344,17 +1560,22 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
                 )
             )
 
-    # Sort players by multikills desc, then total kills desc
-    sorted_players = sorted(
-        players_map.values(),
-        key=lambda p: (p.multikill_total, p.kills),
-        reverse=True,
-    )
-    # Sort highlights chronologically by round_num (UI can also sort by score)
-    highlights.sort(key=lambda h: (h.round_num, -h.score))
     nav_graph = _build_map_nav_and_highlight_openings(
         parser, ordered_rounds, freeze_sample_ticks, highlights, tickrate
     )
+
+    for hl in highlights:
+        if hl.is_preaim_or_entry and hl.player_steamid in players_map:
+            players_map[hl.player_steamid].preaim_entry_count += 1
+
+    # Sort players by multikills desc, then preaim/entry count, then total kills desc
+    sorted_players = sorted(
+        players_map.values(),
+        key=lambda p: (p.multikill_total, p.preaim_entry_count, p.kills),
+        reverse=True,
+    )
+    # Sort highlights chronologically by round_num, then kill_count/score desc
+    highlights.sort(key=lambda h: (h.round_num, -h.kill_count, -h.score, h.kills[0]["tick"]))
 
     platform = detect_platform(src, header, all_raw_names)
 
@@ -1384,9 +1605,11 @@ def analyze_demo(source_path: str | Path, log_cb: Callable[[str], None] | None =
         dp_human = demo_patch_raw
 
     if log_cb:
+        cnt_3k_plus = sum(1 for h in highlights if h.kill_count >= 3)
+        cnt_preaim_12k = sum(1 for h in highlights if h.kill_count <= 2 and h.is_preaim_or_entry)
         log_cb(
             f"解析完成: [{platform}] {map_display} | Demo版本: {dp_human or '未知'} | 共 {len(ordered_rounds)} 回合 | "
-            f"发现 {len(highlights)} 个 3杀及以上高光片段！"
+            f"检出 {cnt_3k_plus} 段 3K+多杀 + {cnt_preaim_12k} 段 1K/2K预瞄搜点突破（全量共 {len(highlights)} 个击杀节点）！"
         )
 
     return MatchAnalysis(

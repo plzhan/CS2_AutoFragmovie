@@ -208,6 +208,7 @@ def preview_highlight_camera_tags(
     hl: MultiKillHighlight,
     director_cfg: DirectorConfig,
     is_match_mvp: bool = False,
+    enemy_pov_mode: str = "auto",
 ) -> str:
     """Builds a human-friendly live preview string of the active camera recipe for UI highlight cards."""
     parts: list[str] = []
@@ -225,6 +226,9 @@ def preview_highlight_camera_tags(
     else:
         parts.append("🎯120°高低弧入眼")
 
+    if hl.is_preaim_or_entry and hl.kill_count <= 2:
+        parts.append("⌖预瞄搜点长前摇")
+
     if director_cfg.enable_duel_3p:
         duel_cnt = sum(1 for k in hl.kills if qualifies_for_duel_3p(k))
         if duel_cnt > 0:
@@ -234,10 +238,12 @@ def preview_highlight_camera_tags(
     if director_cfg.enable_global_overview and director_cfg.intro_mode != "global_drop":
         parts.append("🦅全局战场态势")
 
-    if director_cfg.enable_enemy_pov:
-        epov_cnt = sum(1 for k in hl.kills if qualifies_for_enemy_pov(k))
-        if epov_cnt > 0:
-            parts.append(f"👁敌方POV×{epov_cnt}")
+    epov_cnt = sum(1 for k in hl.kills if qualifies_for_enemy_pov(k))
+    if enemy_pov_mode == "force":
+        use_epov = max(1, epov_cnt if hl.kill_count >= 2 else 1)
+        parts.append(f"👁必带受害者POV×{use_epov}")
+    elif enemy_pov_mode == "auto" and director_cfg.enable_enemy_pov and epov_cnt > 0:
+        parts.append(f"👁受害者POV×{epov_cnt}")
 
     if director_cfg.enable_outro_pullback:
         parts.append("🌅高空拉升收尾")
@@ -247,9 +253,21 @@ def preview_highlight_camera_tags(
 def _build_mvp_plaque_metadata(hl: MultiKillHighlight, is_match_mvp: bool = True) -> dict:
     map_cn = MAP_DISPLAY_NAMES.get(hl.map_name.lower(), hl.map_name.upper())
     wpns = " / ".join(fmt_weapon(w) for w in hl.weapons[:2]) or "主战武器"
-    k_tier = {3: "三杀爆发 3K", 4: "四杀统治 4K", 5: "五杀封神 ACE"}.get(hl.kill_count, f"{hl.kill_count}杀高光")
+    k_tier = {
+        1: ("预瞄破点 1K" if hl.is_preaim_or_entry else "精准单杀 1K"),
+        2: ("突破双杀 2K" if hl.is_preaim_or_entry else "双杀连斩 2K"),
+        3: "三杀爆发 3K",
+        4: "四杀统治 4K",
+        5: "五杀封神 ACE",
+    }.get(hl.kill_count, f"{hl.kill_count}杀高光")
     first_loc = next((k["callout"] for k in hl.kills if k.get("callout")), "核心战区")
-    rating = "SSS+" if hl.kill_count >= 5 else ("SSS" if (hl.kill_count == 4 or hl.is_clutch) else "SS")
+    rating = (
+        "SSS+"
+        if hl.kill_count >= 5
+        else ("SSS" if (hl.kill_count == 4 or hl.is_clutch) else ("SS+" if (hl.kill_count == 3 or hl.is_preaim_or_entry) else "SS"))
+    )
+    clutch_txt = f"  |  1v{hl.clutch_v_count} 残局逆转" if hl.is_clutch and hl.clutch_v_count >= 1 else ""
+    tac_txt = f"  |  {hl.tactical_tags[0]}" if (not clutch_txt and hl.tactical_tags) else ""
     return {
         "header_cn": "全场最佳  //  PLAY OF THE MATCH" if is_match_mvp else "本局高光主角  //  ROUND MVP",
         "player_name": hl.player_name,
@@ -258,7 +276,7 @@ def _build_mvp_plaque_metadata(hl: MultiKillHighlight, is_match_mvp: bool = True
         "weapons_label": wpns,
         "primary_weapon_raw": hl.weapons[0] if hl.weapons else "ak47",
         "round_label": f"第 {hl.round_num:02d} 回合{' · 手枪局' if hl.is_pistol_round else ''}  |  {k_tier}",
-        "stats_label": f"爆头率 {hl.hs_rate_str}" + (f"  |  1v{hl.clutch_v_count} 残局逆转" if hl.is_clutch and hl.clutch_v_count >= 2 else ""),
+        "stats_label": f"爆头率 {hl.hs_rate_str}" + clutch_txt + tac_txt,
         "arena_label": f"{map_cn} · {first_loc}",
         "rating": rating,
         "score": int(round(hl.score)),
@@ -274,11 +292,13 @@ def build_round_edit_plan(
     director_cfg: DirectorConfig | None = None,
     nav_graph: MapWalkedNavGraph | None = None,
     is_match_mvp: bool = False,
+    enemy_pov_mode: str = "auto",
     rng_seed: int | None = None,
 ) -> RoundEditPlan:
     """
-    Generates HLAE TakeList & Edit Storyboard for a single 3K / 4K / 5K round under any DirectorConfig
-    (preserving 100% backward compatibility when `director_cfg` is omitted).
+    Generates HLAE TakeList & Edit Storyboard for any 1K / 2K / 3K / 4K / 5K tactical node
+    under any DirectorConfig, supporting per-node Victim 1st-Person POV control (`enemy_pov_mode`:
+    'force' = guaranteed >=1 victim POV, 'off' = disabled on this node, 'auto' = style heuristic).
     """
     if director_cfg is None:
         dcfg = DirectorConfig.from_style_template("classic_tactical")
@@ -318,14 +338,15 @@ def build_round_edit_plan(
             else:
                 clusters.append([k])
 
-    # 2) Protagonist 1st-Person POV takes per cluster
+    # 2) Protagonist 1st-Person POV takes per cluster (extended pre-action buffer for 1K/2K pre-aim corner clearing!)
+    pre_buf_sec = 3.10 if (n_kills <= 2 or hl.is_preaim_or_entry) else 2.35
     player_takes: list[HlaeTakeSpec] = []
     for c_idx, cl in enumerate(clusters):
         t_name = f"{prefix}_plz_c{c_idx + 1}"
         first_kt = cl[0]["tick"]
         last_kt = cl[-1]["tick"]
         is_finale_cluster = c_idx == len(clusters) - 1
-        start_t = max(hl.round_start_tick + 32, max(hl.round_freeze_tick - s_ticks(0.5), first_kt - s_ticks(2.35)))
+        start_t = max(hl.round_start_tick + 32, max(hl.round_freeze_tick - s_ticks(0.5), first_kt - s_ticks(pre_buf_sec if c_idx == 0 else 2.35)))
         end_t = last_kt + s_ticks(2.50 if is_finale_cluster else 1.50)
         goto_t = max(hl.round_start_tick + 32, start_t - s_ticks(3.5)) if c_idx == 0 else None
 
@@ -376,36 +397,70 @@ def build_round_edit_plan(
             duel_takes.append(dspec)
             kill_idx_to_duel_take[ki] = dspec
 
-    # 4) Enemy 1st-Person Victim POV takes (on kills not already featured as Duel 3P, unless phonk rapid counter-cut)
+    # 4) Enemy 1st-Person Victim POV takes (respecting per-card `enemy_pov_mode`: 'force' | 'off' | 'auto')
     enemy_takes: list[HlaeTakeSpec] = []
     kill_idx_to_enemy_take: dict[int, HlaeTakeSpec] = {}
     has_non_pov_intro = dcfg.intro_mode != "instant_pov" or dcfg.enable_mvp_showcase
-    if dcfg.enable_enemy_pov:
+    if enemy_pov_mode == "off":
+        want_epov, force_epov = False, False
+    elif enemy_pov_mode == "force":
+        want_epov, force_epov = True, True
+    else:
+        want_epov, force_epov = bool(dcfg.enable_enemy_pov), False
+
+    def _make_enemy_take(k_obj: dict) -> HlaeTakeSpec:
+        ki_loc = k_obj["kill_index"]
+        kt_loc = k_obj["tick"]
+        st_loc = max(hl.round_freeze_tick, kt_loc - s_ticks(1.95))
+        et_loc = kt_loc + s_ticks(0.85)
+        gt_loc = max(hl.round_start_tick + 32, st_loc - s_ticks(2.5))
+        return HlaeTakeSpec(
+            take_name=f"{prefix}_enemy_k{ki_loc}",
+            mode="POV",
+            steam_id=k_obj["victim_steamid"],
+            player_name=k_obj["victim_name"],
+            kill_tick=kt_loc,
+            goto_tick=gt_loc,
+            start_tick=st_loc,
+            end_tick=et_loc,
+            clear_deathmsg=True,
+        )
+
+    if want_epov:
         for k in kills:
             ki = k["kill_index"]
-            if has_non_pov_intro and ki == 1:
+            if has_non_pov_intro and ki == 1 and not (force_epov and n_kills == 1):
                 continue
-            if ki in kill_idx_to_duel_take and dcfg.style_id != "allstar_director_cut":
+            if ki in kill_idx_to_duel_take and dcfg.style_id != "allstar_director_cut" and not force_epov:
                 continue
             if qualifies_for_enemy_pov(k):
-                kt = k["tick"]
-                et_name = f"{prefix}_enemy_k{ki}"
-                st = max(hl.round_freeze_tick, kt - s_ticks(1.95))
-                et = kt + s_ticks(0.85)
-                gt = max(hl.round_start_tick + 32, st - s_ticks(2.5))
-                espec = HlaeTakeSpec(
-                    take_name=et_name,
-                    mode="POV",
-                    steam_id=k["victim_steamid"],
-                    player_name=k["victim_name"],
-                    kill_tick=kt,
-                    goto_tick=gt,
-                    start_tick=st,
-                    end_tick=et,
-                    clear_deathmsg=True,
-                )
+                espec = _make_enemy_take(k)
                 enemy_takes.append(espec)
                 kill_idx_to_enemy_take[ki] = espec
+
+        # Guarantee at least 1 Victim 1st-Person POV when user explicitly checked '👁 受害者视角' ('force') on this card!
+        if force_epov and not enemy_takes and kills:
+            def _victim_pov_rank(k_cand: dict) -> tuple:
+                ki_c = k_cand["kill_index"]
+                # If kill #2+ is too tightly glued (<0.65s) to previous kill, prefer kill #1 or wide-gap kill so sub-group splits cleanly
+                prev_dt = 99.0
+                if ki_c > 1:
+                    prev_dt = (k_cand["tick"] - kills[ki_c - 2]["tick"]) / max(1.0, tr)
+                glued_penalty = 1 if (ki_c > 1 and prev_dt < 0.65) else 0
+                intro_overlap_pen = 1 if (has_non_pov_intro and ki_c == 1 and n_kills > 1 and glued_penalty == 0) else 0
+                return (
+                    1 if k_cand.get("thrusmoke", False) else 0,
+                    glued_penalty,
+                    intro_overlap_pen,
+                    round(float(k_cand.get("victim_flash", 0.0)), 2),
+                    0 if k_cand.get("victim_pre_damaged_attacker", False) else 1,
+                    float(k_cand.get("victim_aim_error_deg", 180.0)),
+                )
+
+            best_vk = min(kills, key=_victim_pov_rank)
+            espec_f = _make_enemy_take(best_vk)
+            enemy_takes.append(espec_f)
+            kill_idx_to_enemy_take[best_vk["kill_index"]] = espec_f
 
     # 5) 3D Camera Takes: MVP Showcase, Opening Intro, Mid-Round Global Overview, Clutch Cam, Finale Pullback
     cam_takes: list[HlaeTakeSpec] = []
@@ -418,7 +473,12 @@ def build_round_edit_plan(
 
     k1_tick = kills[0]["tick"]
     last_kill_tick = kills[-1]["tick"]
-    lead_sec = 0.86 if dcfg.intro_mode == "instant_pov" else 1.08
+    if hl.is_preaim_or_entry and n_kills <= 2:
+        lead_sec = 1.65 if dcfg.intro_mode == "instant_pov" else 1.85
+    elif n_kills == 1:
+        lead_sec = 1.32 if dcfg.intro_mode == "instant_pov" else 1.48
+    else:
+        lead_sec = 0.86 if dcfg.intro_mode == "instant_pov" else 1.08
     p1_entry_tick = max(player_takes[0].start_tick + s_ticks(0.16), k1_tick - s_ticks(lead_sec))
     outro_handover_tick = last_kill_tick + s_ticks(1.08)
     cam_summary: list[str] = []
@@ -705,9 +765,13 @@ def build_round_edit_plan(
     trans_summary: list[str] = []
 
     map_cn = MAP_DISPLAY_NAMES.get(hl.map_name.lower(), hl.map_name.upper())
-    k_title_cn = {3: "三杀集锦 TRIPLE KILL", 4: "四杀集锦 QUADRA KILL", 5: "五杀封神 ACE"}.get(
-        hl.kill_count, f"{hl.kill_count}杀高光"
-    )
+    k_title_cn = {
+        1: ("预瞄破点 ENTRY PICK" if hl.is_preaim_or_entry else "精准单杀 SINGLE PICK"),
+        2: ("突破双杀 DOUBLE KILL" if hl.is_preaim_or_entry else "双杀连斩 DOUBLE KILL"),
+        3: "三杀集锦 TRIPLE KILL",
+        4: "四杀集锦 QUADRA KILL",
+        5: "五杀封神 ACE",
+    }.get(hl.kill_count, f"{hl.kill_count}杀高光")
     r_tag = f"第 {hl.round_num} 回合{'手枪局' if hl.is_pistol_round else ''}"
     loc0 = kills[0]["callout"]
 
@@ -860,8 +924,10 @@ def build_round_edit_plan(
             else:
                 prev_k = sub_groups[-1][-1]
                 dt = (k["tick"] - prev_k["tick"]) / tr
-                has_special = (k["kill_index"] in kill_idx_to_enemy_take) or (k["kill_index"] in kill_idx_to_duel_take)
-                if dt >= dcfg.sub_cut_gap_sec and has_special:
+                has_epov = k["kill_index"] in kill_idx_to_enemy_take
+                has_special = has_epov or (k["kill_index"] in kill_idx_to_duel_take)
+                eff_gap = min(0.65, dcfg.sub_cut_gap_sec) if (force_epov and has_epov) else dcfg.sub_cut_gap_sec
+                if dt >= eff_gap and has_special:
                     sub_groups.append([k])
                 elif (k["kill_index"] in kill_idx_to_duel_take) and dt >= 0.72:
                     sub_groups.append([k])
@@ -902,7 +968,7 @@ def build_round_edit_plan(
                 )
 
             # Optional Enemy Victim 1st-Person POV lead-in
-            lead_enemy_k = first_k if first_k["kill_index"] in kill_idx_to_enemy_take else None
+            lead_enemy_k = next((k for k in sg if k["kill_index"] in kill_idx_to_enemy_take), None)
             if lead_enemy_k is not None:
                 et = kill_idx_to_enemy_take[lead_enemy_k["kill_index"]]
                 ekt_rel = lead_enemy_k["tick"] - et.start_tick
@@ -943,8 +1009,10 @@ def build_round_edit_plan(
                 )
 
             # Check if this sub-group features a Third-Person Dual-Framing Gunfight ('CAM_DUEL_3P')!
+            # Note: On a 1K (`n_kills == 1`), never suppress the protagonist's 1st-Person POV crosshair showcase;
+            # instead play a concise 3P duel lead-in and cut into the full 1st-Person pre-aim & headshot finale!
             duel_k_in_sg = next((k for k in sg if k["kill_index"] in kill_idx_to_duel_take), None)
-            if duel_k_in_sg is not None and len(sg) == 1:
+            if duel_k_in_sg is not None and len(sg) == 1 and n_kills >= 2:
                 # Single-kill duel showcase: render the complete gunfight peek, muzzle flash & opponent drop in 3P!
                 dt_spec = kill_idx_to_duel_take[duel_k_in_sg["kill_index"]]
                 dkt_rel = duel_k_in_sg["tick"] - dt_spec.start_tick
@@ -997,9 +1065,13 @@ def build_round_edit_plan(
                 )
                 continue
 
-            # If multi-kill spray transfer starts with a Duel 3P kill (`sg[0]`), show Kill 1 in 3P then whip-cut to 1P for Kill 2..M!
+            # If multi-kill spray transfer starts with a Duel 3P kill (`sg[0]`), OR if this is a 1K (`n_kills == 1`) with Duel 3P,
+            # show the gunfight in 3P first, then whip-cut into 1st-Person POV!
             sg_for_player = sg
-            if duel_k_in_sg is not None and duel_k_in_sg["kill_index"] == sg[0]["kill_index"] and len(sg) >= 2:
+            had_1k_duel_lead = False
+            if duel_k_in_sg is not None and (
+                (duel_k_in_sg["kill_index"] == sg[0]["kill_index"] and len(sg) >= 2) or (n_kills == 1)
+            ):
                 dt_spec = kill_idx_to_duel_take[duel_k_in_sg["kill_index"]]
                 dkt_rel = duel_k_in_sg["tick"] - dt_spec.start_tick
                 d_in = max(0, dkt_rel - s_ticks(1.08))
@@ -1023,15 +1095,18 @@ def build_round_edit_plan(
                         transition_out=d_tcode,
                         transition_dur=d_tdur,
                         pov_title=f"◆ 对枪第三视角 · {hl.player_name} VS {duel_k_in_sg['victim_name']}",
-                        pov_sub=f"[{loc_txt0}破点首杀博弈 · {duel_k_in_sg['distance']:.1f}m · {wpn_label0}]",
+                        pov_sub=f"[{loc_txt0}破点对枪博弈 · {duel_k_in_sg['distance']:.1f}m · {wpn_label0}]",
                         kill_banner=f"◆ 3P DUEL  {ki0}/{n_kills}  ·  {wpn_label0} 对枪破点!",
                         color_grade_id=grade_id,
                         impact_flash_boost=flash_boost,
                     )
                 )
-                sg_for_player = sg[1:]
-                first_k = sg_for_player[0]
-                last_k = sg_for_player[-1]
+                if len(sg) >= 2:
+                    sg_for_player = sg[1:]
+                    first_k = sg_for_player[0]
+                    last_k = sg_for_player[-1]
+                else:
+                    had_1k_duel_lead = True
 
             # Standard Protagonist 1st-Person POV Segment
             min_tick_allowed = p_take.start_tick
@@ -1041,10 +1116,21 @@ def build_round_edit_plan(
             elif len(sg_for_player) < len(sg):
                 min_tick_allowed = max(min_tick_allowed, sg[0]["tick"] + s_ticks(0.20))
 
-            if is_first_player_shot and intro_cam_take is not None and len(sg_for_player) == len(sg):
+            if (
+                is_first_player_shot
+                and intro_cam_take is not None
+                and len(sg_for_player) == len(sg)
+                and lead_enemy_k is None
+                and not had_1k_duel_lead
+            ):
                 raw_p_in_tick = max(min_tick_allowed, p1_entry_tick - s_ticks(0.10))
             else:
-                p_in_lead = 0.85 if dcfg.style_id == "phonk_hypercut" else (1.05 if sg_idx == 0 else 0.90)
+                if first_k.get("is_preaim_entry") or (hl.is_preaim_or_entry and n_kills <= 2):
+                    p_in_lead = 1.40 if dcfg.style_id == "phonk_hypercut" else 1.78
+                elif n_kills == 1:
+                    p_in_lead = 1.15 if dcfg.style_id == "phonk_hypercut" else 1.42
+                else:
+                    p_in_lead = 0.85 if dcfg.style_id == "phonk_hypercut" else (1.05 if sg_idx == 0 else 0.90)
                 raw_p_in_tick = max(min_tick_allowed, first_k["tick"] - s_ticks(p_in_lead))
 
             if is_very_last:
@@ -1078,12 +1164,23 @@ def build_round_edit_plan(
 
             if is_very_last and n_kills >= 5:
                 banner = f"★ ACE  5/5  ·  {hl.hs_rate_str}  ·  {hl.badge_title} ★"
+            elif is_very_last and n_kills == 1 and hl.is_preaim_or_entry:
+                loc_b = f"{last_k['callout']} · " if last_k.get("callout") else ""
+                tac_b = " · ".join(hl.tactical_tags[:2]) or "预瞄搜点突破"
+                banner = f"★ PRE-AIM ENTRY  1/1  ·  {loc_b}{wpn_label} {tac_b} ★"
             elif is_very_last:
-                banner = f"★ {n_kills}K HIGHLIGHT  {n_kills}/{n_kills}  ·  {hl.hs_rate_str} ★"
+                banner = f"★ {n_kills}K HIGHLIGHT  {n_kills}/{n_kills}  ·  {hl.badge_title} ★"
 
             end_hero = None
             if is_very_last:
-                end_hero = f"{'ACE 五杀封神' if n_kills >= 5 else f'{n_kills}杀高光终结'}  ·  {hl.badge_title}"
+                if n_kills >= 5:
+                    end_hero = f"ACE 五杀封神  ·  {hl.badge_title}"
+                elif n_kills == 1 and hl.is_preaim_or_entry:
+                    end_hero = f"预瞄搜点破点  ·  {hl.badge_title}"
+                elif n_kills == 2 and hl.is_preaim_or_entry:
+                    end_hero = f"双杀搜点突破  ·  {hl.badge_title}"
+                else:
+                    end_hero = f"{n_kills}杀高光终结  ·  {hl.badge_title}"
 
             seg_hero_title = end_hero
             if not segments:
@@ -1131,7 +1228,11 @@ def build_round_edit_plan(
                 transition_out=None,
                 transition_dur=0.0,
                 pov_title=f"{map_cn} · {hl.player_name} · 终章拉升俯瞰",
-                hero_title=f"{'ACE 五杀封神' if n_kills >= 5 else f'{n_kills}杀完美收官'}  ·  {hl.player_name}",
+                hero_title=(
+                    f"ACE 五杀封神  ·  {hl.player_name}"
+                    if n_kills >= 5
+                    else (f"预瞄破点收官  ·  {hl.player_name}" if (n_kills == 1 and hl.is_preaim_or_entry) else f"{n_kills}杀完美收官  ·  {hl.player_name}")
+                ),
                 hero_sub=f"ROUND {hl.round_num}  |  {hl.hs_rate_str}  |  {hl.badge_title}",
                 color_grade_id=grade_id,
                 impact_flash_boost=flash_boost,
@@ -1316,8 +1417,20 @@ def build_inter_multikill_bridges(
             orbit_cfg=bridge_orbit_cfg,
         )
 
-        k_from_cn = {3: "三杀", 4: "四杀", 5: "五杀ACE"}.get(hl_from.kill_count, f"{hl_from.kill_count}杀")
-        k_to_cn = {3: "三杀", 4: "四杀", 5: "五杀ACE"}.get(hl_to.kill_count, f"{hl_to.kill_count}杀")
+        k_from_cn = {
+            1: ("破点单杀" if hl_from.is_preaim_or_entry else "单杀"),
+            2: ("突破双杀" if hl_from.is_preaim_or_entry else "双杀"),
+            3: "三杀",
+            4: "四杀",
+            5: "五杀ACE",
+        }.get(hl_from.kill_count, f"{hl_from.kill_count}杀")
+        k_to_cn = {
+            1: ("破点单杀" if hl_to.is_preaim_or_entry else "单杀"),
+            2: ("突破双杀" if hl_to.is_preaim_or_entry else "双杀"),
+            3: "三杀",
+            4: "四杀",
+            5: "五杀ACE",
+        }.get(hl_to.kill_count, f"{hl_to.kill_count}杀")
         arc_cn = "高位俯冲弧" if arc_mode == "high_to_low" else "低位掠升弧"
         r_to_tag = f"第 {hl_to.round_num} 回合{'手枪局' if hl_to.is_pistol_round else ''}"
         route_txt = f"R{hl_from.round_num} {k_from_cn} [{c_from}]  ➔  R{hl_to.round_num} {k_to_cn} [{c_to}] · 120°{arc_cn}入眼"
