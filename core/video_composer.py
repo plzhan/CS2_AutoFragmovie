@@ -826,6 +826,8 @@ def compose_single_round(
     output_crf: int = 16,
     custom_bgm_bundle: dict | None = None,
     bgm_volume: float = 0.80,
+    bgm_start_mode: str = "auto",
+    bgm_start_sec: float = 0.0,
     log_cb: Callable[[str], None] | None = None,
     sub_progress_cb: Callable[[float, str], None] | None = None,
     task_scope_label: str = "",
@@ -868,16 +870,25 @@ def compose_single_round(
                 est_impacts.append((est_t + max(0.05, imp_rel_est), w))
             est_t += raw_d - s.transition_dur
 
-        bgm_offset = find_optimal_bgm_start(
-            custom_bgm_bundle["stereo"],
-            custom_bgm_bundle["env"],
-            custom_bgm_bundle["hop_sec"],
-            est_t,
-            est_impacts,
-        )
+        song_dur = max(0.5, len(custom_bgm_bundle["stereo"]) / SR)
+        if bgm_start_mode == "from_zero":
+            bgm_offset = 0.0
+            cue_desc = "从音乐开头 00:00 完整起播"
+        elif bgm_start_mode == "manual":
+            bgm_offset = max(0.0, min(max(0.0, song_dur - 1.0), float(bgm_start_sec)))
+            cue_desc = f"按用户指定起点 {bgm_offset:.2f}s 连贯起播"
+        else:
+            bgm_offset = find_optimal_bgm_start(
+                custom_bgm_bundle["stereo"],
+                custom_bgm_bundle["env"],
+                custom_bgm_bundle["hop_sec"],
+                est_t,
+                est_impacts,
+            )
+            cue_desc = f"智能副歌/高潮起点 {bgm_offset:.2f}s 连贯起播"
         rel_beats = custom_bgm_bundle["beats"] - bgm_offset
         if log_cb:
-            log_cb(f"  ♪ 已锁定外部 BGM 高能副歌起点 {bgm_offset:.2f}s，正在并发渲染分镜与鼓点对齐...")
+            log_cb(f"  ♪ 全片配乐锁定（{cue_desc}，一气呵成不切歌），正在并发渲染分镜与鼓点对齐...")
 
     # 1) Pre-probe distinct take files in timeline playback order (cached across split & merge!)
     probe_map = shared_probe_cache if shared_probe_cache is not None else {}
@@ -1175,7 +1186,7 @@ def compose_single_round(
 
     game_master = game_master[: int(total_dur * SR)]
 
-    if custom_bgm_bundle is not None:
+    if custom_bgm_bundle is not None and bgm_start_mode == "auto":
         bgm_offset = find_optimal_bgm_start(
             custom_bgm_bundle["stereo"],
             custom_bgm_bundle["env"],
@@ -1370,18 +1381,28 @@ def merge_round_mp4s(
     return merged_out
 
 
-def _build_master_collection_plan(
+def build_master_collection_plan(
     plans: list[RoundEditPlan],
-    inter_bridges: list[InterHighlightBridgePlan],
+    inter_bridges: list[InterHighlightBridgePlan] | None = None,
+    inter_node_mode: str = "flash_cut",
 ) -> RoundEditPlan:
     """
-    Combines multiple multi-kill RoundEditPlans into one unbroken continuous timeline:
-    - Hoists the #1 Match MVP's 'MVP_SHOWCASE' (if enabled in the chosen style) right to the grand opening
-      of the Master Collection ('🏆 全场最佳 // PLAY OF THE MATCH' cold-open hero showcase + rear-side plaque);
-    - Between Round i and Round i+1: unified single-take 'CAM_BRIDGE_ORBIT' REPLACES Round i+1's standalone intro;
-    - Only the VERY LAST kill of the final round plays 'CAM_OUTRO' (aerial crane pullback -> fade to black).
+    Combines multiple ordered RoundEditPlans (`plans[0] .. plans[N-1]` in exact user-arranged playback order)
+    into ONE unbroken continuous timeline with unbroken start-to-finish soundtrack:
+    - Opening (`idx == 0`): Plays optional `MVP_SHOWCASE` cold-open + Node #1's full opening camera intro;
+    - Between Node `i` and Node `i+1`:
+        * `flash_cut` (default): Tightens post-kill beat (`<= 0.94s`), skips redundant 3D intro spins on Node `i+1`,
+          and fires a crisp `0.12s` exposure flash-cut (`fadewhite`) straight into Node `i+1`'s gunfight action!
+        * `whip_cut`: Same zero-delay combat handover using a `0.12s` directional motion-blur whip-cut (`whip_blur_*`)!
+        * `bridge_3d`: Unified single-take 3D corridor fly-through (`CAM_BRIDGE_ORBIT`) gliding into 120-deg orbit;
+    - Finale (`idx == N-1`): Only the very last node plays `CAM_OUTRO` (aerial crane pullback -> fade to pure black).
     """
-    bridge_map = {br.to_highlight.highlight_id: br for br in inter_bridges}
+    bridges = list(inter_bridges or [])
+    use_bridges = (inter_node_mode == "bridge_3d") and bool(bridges)
+    bridge_step_map: dict[int, InterHighlightBridgePlan] = (
+        {i + 1: br for i, br in enumerate(bridges)} if use_bridges else {}
+    )
+
     all_takes: list[HlaeTakeSpec] = []
     master_segs: list[EditSegmentSpec] = []
     n_plans = len(plans)
@@ -1389,18 +1410,29 @@ def _build_master_collection_plan(
     for pl in plans:
         all_takes.extend(pl.takes)
 
-    # Check if any selected round carries an MVP_SHOWCASE segment; hoist the #1 highest-scoring MVP to collection start!
-    mvp_candidates: list[tuple[float, MultiKillHighlight, EditSegmentSpec]] = []
-    for pl in plans:
-        for s in pl.segments:
-            if s.kind == "MVP_SHOWCASE":
-                mvp_candidates.append((pl.highlight.score, pl.highlight, s))
+    # Prefer Node #1's own MVP_SHOWCASE if Node #1 carries one (so user's chosen #1 opening node opens the film!),
+    # otherwise hoist the highest-scoring MVP_SHOWCASE among selected plans.
+    chosen_mvp_pair: tuple[MultiKillHighlight, EditSegmentSpec] | None = None
+    if plans:
+        for s0 in plans[0].segments:
+            if s0.kind == "MVP_SHOWCASE":
+                chosen_mvp_pair = (plans[0].highlight, s0)
                 break
+    if chosen_mvp_pair is None:
+        mvp_candidates: list[tuple[float, MultiKillHighlight, EditSegmentSpec]] = []
+        for pl in plans:
+            for s in pl.segments:
+                if s.kind == "MVP_SHOWCASE":
+                    mvp_candidates.append((pl.highlight.score, pl.highlight, s))
+                    break
+        if mvp_candidates:
+            mvp_candidates.sort(key=lambda item: item[0], reverse=True)
+            _, b_hl, b_seg = mvp_candidates[0]
+            chosen_mvp_pair = (b_hl, b_seg)
 
     hoisted_mvp_present = False
-    if mvp_candidates:
-        mvp_candidates.sort(key=lambda item: item[0], reverse=True)
-        _, best_hl, best_mvp_seg = mvp_candidates[0]
+    if chosen_mvp_pair is not None:
+        best_hl, best_mvp_seg = chosen_mvp_pair
         updated_meta = dict(best_mvp_seg.mvp_plaque_meta or {})
         updated_meta["header_cn"] = "全场最佳  //  PLAY OF THE MATCH"
         cold_open_title = f"★ 全场最佳开篇特写 · {best_hl.player_name} (第 {best_hl.round_num} 回合 {best_hl.kill_count}杀高光)"
@@ -1420,10 +1452,11 @@ def _build_master_collection_plan(
 
     for idx, pl in enumerate(plans):
         is_last_plan = idx == (n_plans - 1)
-        has_in_bridge = (idx > 0) and (pl.highlight.highlight_id in bridge_map)
+        has_in_bridge = (idx > 0) and (idx in bridge_step_map)
+        skip_secondary_3d_intro = idx > 0
 
         if has_in_bridge:
-            br = bridge_map[pl.highlight.highlight_id]
+            br = bridge_step_map[idx]
             all_takes.append(br.take)
             if master_segs:
                 prev_last = master_segs[-1]
@@ -1434,29 +1467,50 @@ def _build_master_collection_plan(
                 )
             master_segs.append(replace(br.segment, seg_id=f"mc_{br.segment.seg_id}"))
         elif idx > 0 and master_segs:
-            master_segs[-1] = replace(master_segs[-1], transition_out="fadewhite", transition_dur=0.18)
+            prev_last = master_segs[-1]
+            prev_tr = max(32.0, float(plans[idx - 1].highlight.tickrate))
+            tight_out = prev_last.t_out_ticks_from_take_start
+            if prev_last.impact_ticks_from_take_start:
+                cap_ticks = prev_last.impact_ticks_from_take_start[-1] + int(round(0.94 * prev_tr))
+                min_ticks = prev_last.t_in_ticks_from_take_start + int(round(0.55 * prev_tr))
+                tight_out = min(tight_out, max(min_ticks, cap_ticks))
+
+            if inter_node_mode == "whip_cut":
+                cut_code = "whip_blur_left" if (idx % 2 == 1) else "whip_blur_right"
+                cut_dur = 0.12
+            else:
+                cut_code = "fadewhite"
+                cut_dur = 0.12
+
+            master_segs[-1] = replace(
+                prev_last,
+                t_out_ticks_from_take_start=tight_out,
+                transition_out=cut_code,
+                transition_dur=cut_dur,
+            )
 
         round_first_added = False
         for s in pl.segments:
             if s.kind == "MVP_SHOWCASE":
-                # Already hoisted the single authoritative Match MVP Showcase to Segment 0
                 continue
-            if has_in_bridge and s.kind in standalone_intro_kinds:
+            if skip_secondary_3d_intro and s.kind in standalone_intro_kinds:
                 continue
-            if has_in_bridge and s.kind == "CAM_GLOBAL_OVERVIEW" and s.seg_id.endswith("_global_est"):
+            if skip_secondary_3d_intro and s.kind == "CAM_GLOBAL_OVERVIEW" and s.seg_id.endswith("_global_est"):
                 continue
             if (not is_last_plan) and s.kind == "CAM_OUTRO":
                 continue
 
             seg_copy = replace(s, seg_id=f"mc_{idx:02d}_{s.seg_id}")
-            # If Round 1 originally relied on MVP_SHOWCASE for its round title and MVP_SHOWCASE came from another round,
-            # ensure Round 1's opening combat shot announces Round 1 cleanly!
-            if idx == 0 and (not round_first_added) and hoisted_mvp_present and not seg_copy.hero_title:
-                hl0 = pl.highlight
-                seg_copy = replace(
-                    seg_copy,
-                    hero_title=f"{hl0.player_name}  ·  第 {hl0.round_num} 回合 {hl0.kill_count}杀高光",
-                )
+            if (not round_first_added) and (
+                (idx == 0 and hoisted_mvp_present) or (idx > 0 and not has_in_bridge)
+            ):
+                hl_cur = pl.highlight
+                pistol_s = "手枪局" if hl_cur.is_pistol_round else ""
+                if seg_copy.kind != "PLAYER_FINALE":
+                    seg_copy = replace(
+                        seg_copy,
+                        hero_title=f"{hl_cur.player_name}  ·  第 {hl_cur.round_num} 回合{pistol_s} · {hl_cur.badge_title}",
+                    )
             master_segs.append(seg_copy)
             round_first_added = True
 
@@ -1464,11 +1518,15 @@ def _build_master_collection_plan(
     return RoundEditPlan(highlight=base_hl, takes=all_takes, segments=master_segs, style_id=plans[0].style_id)
 
 
+_build_master_collection_plan = build_master_collection_plan
+
+
 def compose_export_pipeline(
     plans: list[RoundEditPlan],
     exact_start_ticks: dict[str, int],
     output_dir: Path,
     inter_bridges: list[InterHighlightBridgePlan] | None = None,
+    inter_node_mode: str = "flash_cut",
     export_mode: str = "both",
     capture_fps: int = 60,
     resolution_mode: str = "game_stretched_1080p",
@@ -1476,6 +1534,8 @@ def compose_export_pipeline(
     bgm_mode: str = "builtin",
     custom_bgm_path: str = "",
     bgm_volume: float = 0.80,
+    bgm_start_mode: str = "auto",
+    bgm_start_sec: float = 0.0,
     auto_clean: bool = True,
     log_cb: Callable[[str], None] | None = None,
     progress_cb: Callable[[float, str], None] | None = None,
@@ -1549,6 +1609,8 @@ def compose_export_pipeline(
                 output_crf=output_crf,
                 custom_bgm_bundle=custom_bgm_bundle,
                 bgm_volume=bgm_volume,
+                bgm_start_mode=bgm_start_mode,
+                bgm_start_sec=bgm_start_sec,
                 log_cb=log_cb,
                 sub_progress_cb=(
                     (lambda f, msg, rs=r_start, rw=r_width: progress_cb(rs + f * rw, msg))
@@ -1578,79 +1640,39 @@ def compose_export_pipeline(
         merged_name = f"{map_tag}_{who_tag}_{coll_tag}_共{n_plans}段{style_file_tag}_{ts_tag}.mp4"
         merged_path = output_dir / merged_name
 
-        if bridges:
-            if log_cb:
-                log_cb(f"正在极速合成跨多杀「3D移步换境」一镜连贯总集锦 ({len(bridges)} 段跨场景穿梭，自动复用已渲染分镜缓存): {merged_name} ...")
-            master_plan = _build_master_collection_plan(plans, bridges)
-            merge_scope = f"合并总集锦 [共{n_plans}段+{len(bridges)}段移步换境]"
-            compose_single_round(
-                plan=master_plan,
-                exact_start_ticks=exact_start_ticks,
-                out_mp4=merged_path,
-                capture_fps=capture_fps,
-                resolution_mode=resolution_mode,
-                output_crf=output_crf,
-                custom_bgm_bundle=custom_bgm_bundle,
-                bgm_volume=bgm_volume,
-                log_cb=log_cb,
-                sub_progress_cb=(
-                    (lambda f, msg, mb=merge_base, ms=merge_span: progress_cb(mb + f * ms, msg))
-                    if progress_cb
-                    else None
-                ),
-                task_scope_label=merge_scope,
-                cancel_event=cancel_event,
-                shared_subclip_cache=shared_subclip_cache,
-                shared_probe_cache=shared_probe_cache,
+        master_plan = build_master_collection_plan(plans, bridges, inter_node_mode=inter_node_mode)
+        cut_lbl = (
+            f"{len(bridges)} 段 3D 移步换境"
+            if (inter_node_mode == "bridge_3d" and bridges)
+            else ("无闪白动模甩切" if inter_node_mode == "whip_cut" else "高能闪切无缝衔接")
+        )
+        if log_cb:
+            log_cb(
+                f"正在极速合成一镜连贯总成片 (按自定排片顺序共 {n_plans} 段 · {cut_lbl} · 全片音乐连贯不切歌): {merged_name} ..."
             )
-        else:
-            if not per_round_files:
-                pre_span = merge_span * 0.90
-                for idx, plan in enumerate(plans):
-                    hl = plan.highlight
-                    r_start = merge_base + (idx / max(1, n_plans)) * pre_span
-                    r_width = (1.0 / max(1, n_plans)) * pre_span
-                    tmp_f = POST_DIR / f"tmp_r{hl.round_num:02d}_{idx}.mp4"
-                    per_round_files.append(
-                        compose_single_round(
-                            plan=plan,
-                            exact_start_ticks=exact_start_ticks,
-                            out_mp4=tmp_f,
-                            capture_fps=capture_fps,
-                            resolution_mode=resolution_mode,
-                            output_crf=output_crf,
-                            custom_bgm_bundle=custom_bgm_bundle,
-                            bgm_volume=bgm_volume,
-                            log_cb=log_cb,
-                            sub_progress_cb=(
-                                (lambda f, msg, rs=r_start, rw=r_width: progress_cb(rs + f * rw, msg))
-                                if progress_cb
-                                else None
-                            ),
-                            task_scope_label=f"合集分片预处理 [{idx + 1}/{n_plans} · R{hl.round_num}]",
-                            cancel_event=cancel_event,
-                            shared_subclip_cache=shared_subclip_cache,
-                            shared_probe_cache=shared_probe_cache,
-                        )
-                    )
-                concat_base = merge_base + pre_span
-                concat_span = 0.98 - concat_base
-            else:
-                concat_base = merge_base
-                concat_span = merge_span
-
-            if log_cb:
-                log_cb(f"正在合并 {n_plans} 段高光为完整总集锦: {merged_name} ...")
-            merge_round_mp4s(
-                per_round_files,
-                merged_path,
-                progress_cb=(
-                    (lambda f, msg, cb=concat_base, cs=concat_span: progress_cb(cb + f * cs, msg))
-                    if progress_cb
-                    else None
-                ),
-                cancel_event=cancel_event,
-            )
+        merge_scope = f"连贯总成片 [共{n_plans}段·{cut_lbl}]"
+        compose_single_round(
+            plan=master_plan,
+            exact_start_ticks=exact_start_ticks,
+            out_mp4=merged_path,
+            capture_fps=capture_fps,
+            resolution_mode=resolution_mode,
+            output_crf=output_crf,
+            custom_bgm_bundle=custom_bgm_bundle,
+            bgm_volume=bgm_volume,
+            bgm_start_mode=bgm_start_mode,
+            bgm_start_sec=bgm_start_sec,
+            log_cb=log_cb,
+            sub_progress_cb=(
+                (lambda f, msg, mb=merge_base, ms=merge_span: progress_cb(mb + f * ms, msg))
+                if progress_cb
+                else None
+            ),
+            task_scope_label=merge_scope,
+            cancel_event=cancel_event,
+            shared_subclip_cache=shared_subclip_cache,
+            shared_probe_cache=shared_probe_cache,
+        )
         final_outputs.append(merged_path)
 
     if auto_clean:

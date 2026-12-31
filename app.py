@@ -112,14 +112,18 @@ def _run_frozen_self_test() -> int:
             with _ureq.urlopen(req_boot, timeout=5) as resp:
                 boot_data = _json.loads(resp.read().decode("utf-8"))
                 assert boot_data["ok"] and len(boot_data["styles"]) == 7, "Bootstrap check failed"
+                assert len(boot_data.get("inter_node_modes") or []) == 3, "Missing inter_node_modes in bootstrap"
         finally:
             httpd.shutdown()
             httpd.server_close()
 
+        from core.audio_engine import analyze_bgm_overview  # noqa: F401
+        from core.video_composer import build_master_collection_plan  # noqa: F401
+
         out_log.write_text(
             f"PASS\n"
             f"IS_FROZEN={IS_FROZEN}\n"
-            f"UI_ENGINE=HTML5_GPU_STUDIO_v2.1\n"
+            f"UI_ENGINE=HTML5_GPU_STUDIO_v2.2\n"
             f"APP_ROOT={APP_ROOT}\n"
             f"POLARS={pl.__version__}\n"
             f"STYLES_VERIFIED={len(ORDERED_STYLE_IDS)}\n"

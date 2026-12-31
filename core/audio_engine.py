@@ -169,6 +169,89 @@ def snap_impacts_to_beats_extra_lead(
     return max(0.0, target_beat - planned_impact_time)
 
 
+def analyze_bgm_overview(
+    audio_path: Path,
+    est_video_dur: float = 42.0,
+    n_bars: int = 112,
+) -> dict:
+    """
+    Rapidly analyzes a BGM file (~0.25s) to provide the UI Storyboard & Music Start-Cue timeline with:
+      - `duration_sec`: exact song duration
+      - `bpm`: detected tempo
+      - `auto_drop_sec`: best chorus/drop cue point for continuous start-to-finish playback
+      - `waveform`: `n_bars` normalized energy bars [0.08..1.0] combining RMS loudness & drum onset flux
+      - `cues`: 3~4 clickable smart cue markers (`00:00 开头`, `🔥 智能副歌/高潮`, plus distinct drop surges).
+    """
+    stereo = decode_external_audio(audio_path)
+    song_dur = max(0.1, len(stereo) / SR)
+    beats, env, hop_sec = detect_music_beats(stereo)
+    est_bpm = (60.0 / float(np.median(np.diff(beats)))) if len(beats) >= 8 else 128.0
+
+    # Downsample combined RMS + onset envelope into `n_bars` crisp UI waveform bars
+    mono = stereo.mean(axis=1).astype(np.float32)
+    bars_count = max(32, int(n_bars))
+    edges = np.linspace(0, len(mono), bars_count + 1, dtype=np.int64)
+    rms_bars = np.zeros(bars_count, dtype=np.float32)
+    for i in range(bars_count):
+        s0, s1 = int(edges[i]), int(edges[i + 1])
+        if s1 > s0:
+            seg = mono[s0:s1]
+            rms_bars[i] = float(np.sqrt(np.mean(seg * seg) + 1e-9))
+    if rms_bars.max() > 1e-6:
+        rms_bars /= rms_bars.max()
+
+    env_idx = np.clip((np.linspace(0, len(env) - 1, bars_count)).astype(np.int64), 0, max(0, len(env) - 1))
+    env_bars = env[env_idx] if len(env) > 0 else np.zeros(bars_count, dtype=np.float32)
+    combo = 0.62 * rms_bars + 0.38 * env_bars
+    if combo.max() > 1e-6:
+        combo = combo / combo.max()
+    waveform = [round(float(max(0.08, min(1.0, v))), 3) for v in combo]
+
+    eff_win = min(max(10.0, float(est_video_dur)), max(8.0, song_dur * 0.55))
+    synth_impacts = [(t, 1.0) for t in np.arange(1.6, eff_win, 2.4)]
+    auto_sec = float(find_optimal_bgm_start(stereo, env, hop_sec, eff_win, synth_impacts))
+
+    cues: list[dict] = [{"label": "⏮ 音乐开头 (00:00)", "sec": 0.0, "kind": "zero"}]
+    if auto_sec >= 2.5:
+        cues.append({"label": "🔥 智能副歌/高潮起点", "sec": round(auto_sec, 1), "kind": "auto"})
+
+    # Detect up to 2 additional distinct energy-drop transitions across the track
+    if song_dur >= 36.0 and len(env) > 40:
+        w_after = max(2, int(8.0 / hop_sec))
+        w_before = max(2, int(3.5 / hop_sec))
+        max_f = max(0, len(env) - max(w_after, int(10.0 / hop_sec)))
+        csum = np.cumsum(np.insert(env, 0, 0.0))
+        candidates: list[tuple[float, float]] = []
+        for f in range(w_before, max_f, max(1, int(0.5 / hop_sec))):
+            e_after = float(csum[f + w_after] - csum[f]) / w_after
+            e_before = float(csum[f] - csum[f - w_before]) / w_before
+            surge = e_after * 1.35 + max(0.0, e_after - e_before) * 1.85
+            candidates.append((surge, f * hop_sec))
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        extra_idx = 1
+        for _, c_sec in candidates:
+            if all(abs(c_sec - ex["sec"]) >= 16.0 for ex in cues):
+                cues.append({
+                    "label": f"⚡ 高能爆发段 #{extra_idx}",
+                    "sec": round(float(c_sec), 1),
+                    "kind": "drop",
+                })
+                extra_idx += 1
+                if extra_idx > 2:
+                    break
+
+    cues_sorted = [cues[0]] + sorted(cues[1:], key=lambda x: x["sec"])
+    return {
+        "name": audio_path.name,
+        "path": str(audio_path),
+        "duration_sec": round(song_dur, 2),
+        "bpm": round(est_bpm, 1),
+        "auto_drop_sec": round(auto_sec, 2),
+        "waveform": waveform,
+        "cues": cues_sorted,
+    }
+
+
 def synthesize_sfx_layer(
     n_total: int,
     impact_times: list[tuple[float, float]],

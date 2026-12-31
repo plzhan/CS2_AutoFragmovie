@@ -105,8 +105,9 @@ def generate_director_js(
     capture_fps: int = 60,
     export_mode: str = "both",
     out_take_names: list[str] | None = None,
+    required_take_names: set[str] | None = None,
 ) -> str:
-    """Serialize all HlaeTakeSpecs (per-round + single-take inter-multikill '移步换境+120°弧线入眼' bridges) into HLAE JS."""
+    """Serialize all HlaeTakeSpecs (sorted chronologically for fast 1-pass CS2 capture regardless of edit order) into HLAE JS."""
     js_takes = []
 
     def _append_take(owner_sid: str, owner_name: str, t):
@@ -132,25 +133,30 @@ def generate_director_js(
             "duelCfg": getattr(t, "duel_cfg", None),
         })
 
-    bridge_map = {br.to_highlight.highlight_id: br for br in (inter_bridges or [])}
-    merge_only = (export_mode == "merge") and (len(plans) > 1) and bool(bridge_map)
-    top_mvp_hl_id = max(plans, key=lambda p: p.highlight.score).highlight.highlight_id if plans else ""
-    intro_cam_modes = {"CAM_TRAIL", "CAM_GLOBAL_DROP", "CAM_OTS_TRACK"}
+    bridges_by_to: dict[str, list[InterHighlightBridgePlan]] = {}
+    for br in (inter_bridges or []):
+        if required_take_names is not None and br.take.take_name not in required_take_names:
+            continue
+        bridges_by_to.setdefault(br.to_highlight.highlight_id, []).append(br)
 
-    for idx, plan in enumerate(plans):
-        has_in_bridge = (idx > 0) and (plan.highlight.highlight_id in bridge_map)
-        is_last_plan = idx == (len(plans) - 1)
-        is_top_mvp_plan = plan.highlight.highlight_id == top_mvp_hl_id
+    # Sort purely for CS2 demo timeline capture order so user-reordered storyboards (e.g. R13 -> R05 -> R08)
+    # still glide forward chronologically in CS2 (`R05 -> R08 -> R13`) with zero backward demo reloads!
+    chrono_plans = sorted(
+        plans,
+        key=lambda p: (
+            int(p.highlight.round_num),
+            int(p.highlight.kills[0]["tick"]) if p.highlight.kills else 0,
+        ),
+    )
+
+    seen_take_names: set[str] = set()
+    for plan in chrono_plans:
         owner_sid = plan.highlight.player_steamid
         owner_name = plan.highlight.player_name
 
         round_filtered = []
         for t in plan.takes:
-            if merge_only and has_in_bridge and t.mode in intro_cam_modes:
-                continue
-            if merge_only and (not is_top_mvp_plan) and t.mode == "CAM_MVP_SHOWCASE":
-                continue
-            if merge_only and (not is_last_plan) and t.mode == "CAM_OUTRO_PULLBACK":
+            if required_take_names is not None and t.take_name not in required_take_names:
                 continue
             round_filtered.append(t)
 
@@ -158,9 +164,7 @@ def generate_director_js(
         # preserving unbroken top-right killfeed accumulation across protagonist POV_c1..cN -> cam_outro!):
         #   Sweep A: pre-combat intro/bridge/MVP cameras -> protagonist POV chain -> cam_outro
         #   Sweep B: enemy POV / duel 3P / mid-global / clutch cutaways sorted strictly ascending by start_tick!
-        sweep_a_intros = []
-        if has_in_bridge:
-            sweep_a_intros.append(bridge_map[plan.highlight.highlight_id].take)
+        sweep_a_intros = [br.take for br in bridges_by_to.get(plan.highlight.highlight_id, [])]
         sweep_a_hero = []
         sweep_a_outro = []
         sweep_b_cutaways = []
@@ -180,7 +184,9 @@ def generate_director_js(
         sweep_b_cutaways.sort(key=lambda x: (x.start_tick, x.end_tick))
 
         for t in (sweep_a_intros + sweep_a_hero + sweep_a_outro + sweep_b_cutaways):
-            _append_take(owner_sid, owner_name, t)
+            if t.take_name not in seen_take_names:
+                seen_take_names.add(t.take_name)
+                _append_take(owner_sid, owner_name, t)
 
     if out_take_names is not None:
         out_take_names.clear()
@@ -1526,6 +1532,7 @@ def run_hlae_batch_capture(
     capture_fps: int = 60,
     resolution_mode: str = "game_stretched_1080p",
     export_mode: str = "both",
+    required_take_names: set[str] | None = None,
     log_cb: Callable[[str], None] | None = None,
     progress_cb: Callable[[float, str], None] | None = None,
     cancel_event: threading.Event | None = None,
@@ -1592,6 +1599,7 @@ def run_hlae_batch_capture(
         capture_fps=capture_fps,
         export_mode=export_mode,
         out_take_names=expected_take_names,
+        required_take_names=required_take_names,
     )
     director_js_path = snippets_dir / "auto_director.js"
     director_js_path.write_text(director_js, encoding="utf-8")

@@ -90,7 +90,7 @@ class WinmmAudioPreviewer:
         self._mci(f"close {self.ALIAS}")
         self.is_playing = False
 
-    def play_file(self, audio_path: Path, volume_0_to_1000: int = 750):
+    def play_file(self, audio_path: Path, volume_0_to_1000: int = 750, start_sec: float = 0.0):
         self.stop()
         p_str = str(audio_path.resolve())
         rc = self._mci(f'open "{p_str}" type mpegvideo alias {self.ALIAS}')
@@ -98,8 +98,14 @@ class WinmmAudioPreviewer:
             rc = self._mci(f'open "{p_str}" alias {self.ALIAS}')
         if rc != 0:
             raise RuntimeError(f"Windows 音频设备无法打开试听文件 (MCI code={rc})")
+        self._mci(f"set {self.ALIAS} time format milliseconds")
         self._mci(f"setaudio {self.ALIAS} volume to {max(0, min(1000, int(volume_0_to_1000)))}")
-        self._mci(f"play {self.ALIAS}")
+        start_ms = max(0, int(round(float(start_sec) * 1000.0)))
+        if start_ms > 0:
+            if self._mci(f"play {self.ALIAS} from {start_ms}") != 0:
+                self._mci(f"play {self.ALIAS}")
+        else:
+            self._mci(f"play {self.ALIAS}")
         self.current_file = audio_path
         self.is_playing = True
 

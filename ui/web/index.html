@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="studio-token" content="__STUDIO_SESSION_TOKEN__" />
-  <title>CS2 高光自动剪辑器 v2.1 // DIRECTOR STUDIO · 全节点预瞄搜点突破与多风格导演工作台</title>
+  <title>CS2 高光自动剪辑器 v2.2 // DIRECTOR STUDIO · 节点闪切 · 自由排片调序 · 全片连贯配乐工作台</title>
   <link rel="icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
@@ -18,7 +18,7 @@
       <div class="brand-cluster">
         <span class="brand-reticle">⌖</span>
         <h1 class="brand-title">CS2 高光自动剪辑器</h1>
-        <span class="ver-pill">DIRECTOR v2.1</span>
+        <span class="ver-pill">DIRECTOR v2.2</span>
         <span class="patch-pill" id="lblClientPatch">CS2 · 官匹 / 5E / 完美</span>
         <span class="active-style-pill" id="lblHeaderStyle">当前模板: 加载中...</span>
       </div>
@@ -111,6 +111,7 @@
           <div class="batch-right">
             <button class="btn btn-xs btn-sky-soft" id="btnBatchEpovOn" title="将当前勾选的所有节点统一开启必带受害者第一视角">👁 已选全带受害者</button>
             <button class="btn btn-xs btn-slate" id="btnBatchEpovOff" title="将当前勾选的所有节点统一关闭受害者第一视角">👁 已选全关</button>
+            <button class="btn btn-xs btn-amber-ghost" id="btnOpenStoryboardPreview" title="调整已选节点的先后出场顺序并试听配乐起播段落">🎞️ 调序/配乐起点</button>
             <span class="sel-counter-pill" id="lblSelectedCounter">已选 0 段</span>
           </div>
         </div>
@@ -173,6 +174,11 @@
                 <select id="selIntroMode" class="tactical-select"></select>
               </div>
 
+              <div class="form-row">
+                <label for="selInterNodeMode">节点衔接</label>
+                <select id="selInterNodeMode" class="tactical-select"></select>
+              </div>
+
               <div class="switches-grid">
                 <label class="switch-tile">
                   <input type="checkbox" id="chkMvpShowcase" />
@@ -195,15 +201,13 @@
                   <span class="switch-label">👁 默认启用受害者第一视角</span>
                 </label>
                 <label class="switch-tile">
-                  <input type="checkbox" id="chkInterBridge" />
-                  <span class="switch-slider green"></span>
-                  <span class="switch-label">🌐 跨节点 3D 移步换境</span>
-                </label>
-                <label class="switch-tile">
                   <input type="checkbox" id="chkOutroPullback" />
                   <span class="switch-slider purple"></span>
                   <span class="switch-label">🌅 终章高空拉升+黑屏淡出</span>
                 </label>
+                <div class="switch-tile switch-hint-tile" title="点击开始剪辑前可自由拖拽调整节点出场顺序并设定音乐起播点">
+                  <span class="cyan-text" style="font-weight:700">🎞️ 开拍前支持排片调序 & 选歌起点</span>
+                </div>
               </div>
 
               <div class="form-row">
@@ -249,12 +253,28 @@
                 <div class="tracks-empty">点击上方「🔍 联网搜歌」获取免版权高燃曲目，可直接试听或一键设为 BGM</div>
               </div>
 
-              <div class="studio-card-title" style="margin-top: 12px">3. 当前本地 BGM 素材 & 混音音量</div>
+              <div class="studio-card-title" style="margin-top: 12px">3. 当前本地 BGM 素材 · 全片连贯起播点 & 音量</div>
               <div class="file-picker-row">
                 <input type="text" id="inpBgmPath" class="tactical-input input-sm" placeholder="当前本地 BGM 路径（下载后自动填入，或手动选择音频文件）..." />
                 <button class="btn btn-sm btn-slate" id="btnPickLocalBgm">选本地音乐</button>
-                <button class="btn btn-sm btn-slate" id="btnPreviewLocalBgm" title="试听当前本地BGM">▶</button>
+                <button class="btn btn-sm btn-slate" id="btnPreviewLocalBgm" title="按当前起播设置试听本地BGM">▶</button>
                 <button class="btn btn-sm btn-slate" id="btnOpenMusicDir" title="打开本地音乐素材库文件夹">📂 素材库</button>
+              </div>
+
+              <div class="bgm-cue-mini-box" id="tabBgmCueMiniBox">
+                <div class="bgm-cue-mini-head">
+                  <span>全片连贯起播策略（节点切换不切歌）</span>
+                  <strong class="gold-text" id="lblTabBgmCueSummary">🎯 智能高潮起播</strong>
+                </div>
+                <div class="seg-radio-group seg-3col" id="tabBgmStartModeGroup">
+                  <button class="seg-btn active" data-bstart="auto">🎯 智能副歌起播</button>
+                  <button class="seg-btn" data-bstart="from_zero">⏮ 00:00 开头起播</button>
+                  <button class="seg-btn" data-bstart="manual">✂️ 自定义秒数起播</button>
+                </div>
+                <div class="bgm-manual-mini-row hidden" id="tabBgmManualRow">
+                  <span>指定起点: <strong class="cyan-text" id="lblTabBgmStartSec">00:00</strong></span>
+                  <input type="range" id="rngTabBgmStartSec" min="0" max="240" step="0.5" value="0" class="tactical-range" />
+                </div>
               </div>
 
               <div class="slider-block" style="margin-top: 10px">
@@ -425,6 +445,143 @@
         <div class="modal-footer-right">
           <button class="btn btn-ghost" id="btnCancelWizard">稍后设置</button>
           <button class="btn btn-gold" id="btnSaveWizard">✅ 确认并保存路径配置</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pre-Render Director Storyboard, Node Sequencer & Continuous BGM Start-Cue Modal -->
+  <div class="modal-overlay hidden" id="modalStoryboard">
+    <div class="modal-dialog modal-storyboard glass-panel amber-edge">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="lblStoryboardTitle">🎬 开拍前导演排片台 · 节点先后顺序 &amp; 全片连贯配乐起点</h3>
+          <p class="modal-subtitle">
+            支持鼠标上下拖拽或右侧按钮自由调整节点出场顺序（<b>#01 为视频开篇首段</b>，<b>末位为终章压轴段</b>）；配乐从起点一气呵成连贯播完绝不切歌
+          </p>
+        </div>
+        <div class="sb-header-pills">
+          <span class="sb-stat-pill cyan" id="lblSbCountPill">共 0 段节点</span>
+          <span class="sb-stat-pill gold" id="lblSbEstDurPill">预计全片 ~00:00</span>
+          <button class="modal-close" id="btnCloseStoryboard" title="关闭弹窗">✕</button>
+        </div>
+      </div>
+
+      <div class="modal-body sb-modal-body">
+        <!-- Quick Transition & Export Mode Bar -->
+        <div class="sb-quick-config-bar">
+          <div class="sb-qcfg-group">
+            <span class="sb-qcfg-label">⚡ 节点间切换方式:</span>
+            <div class="seg-radio-group seg-3col" id="sbInterModeGroup">
+              <button class="seg-btn active" data-imode="flash_cut">⚡ 高能闪切 (流畅推荐)</button>
+              <button class="seg-btn" data-imode="whip_cut">💨 动模甩切 (无闪白)</button>
+              <button class="seg-btn" data-imode="bridge_3d">🌐 3D 移步换境</button>
+            </div>
+          </div>
+          <div class="sb-qcfg-group sb-qcfg-export">
+            <span class="sb-qcfg-label">📦 成片输出:</span>
+            <select id="selSbExportMode" class="tactical-select input-sm">
+              <option value="merge">仅导出合并连贯总片 MP4 (一首歌播完 · 推荐)</option>
+              <option value="both">同时输出 (连贯总片 MP4 + 独立单段 MP4)</option>
+              <option value="split">仅分视频独立导出 (每段一个 MP4)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Section 1: Interactive Node Sequence List -->
+        <div class="sb-section-box">
+          <div class="sb-sec-head">
+            <div class="sb-sec-title">
+              <span>1. 节点出场先后顺序编排</span>
+              <span class="sb-sec-sub">可按住卡片拖拽排序，或使用「设为开篇 / 上移 / 下移 / 设为压轴」一键调序</span>
+            </div>
+            <div class="sb-sort-presets">
+              <button class="btn btn-xs btn-amber-ghost" data-sbsort="crescendo" title="预瞄/单双杀铺垫在前，最高分多杀/ACE作为终章压轴">🚀 渐强高潮压轴</button>
+              <button class="btn btn-xs btn-sky-soft" data-sbsort="best_first" title="将评分最高的核心高光放在 #01 开篇先声夺人">💥 王炸放开篇</button>
+              <button class="btn btn-xs btn-slate" data-sbsort="chrono" title="按比赛第 1 局到最后一局的时间顺序排列">🕒 按回合顺排</button>
+              <button class="btn btn-xs btn-slate" data-sbsort="reverse" title="反转当前列表顺序">⇅ 倒序</button>
+            </div>
+          </div>
+
+          <div class="sb-timeline-list" id="sbTimelineList"></div>
+        </div>
+
+        <!-- Section 2: Unbroken Continuous Soundtrack & Start-Point Waveform Selector -->
+        <div class="sb-section-box sb-music-box">
+          <div class="sb-sec-head">
+            <div class="sb-sec-title">
+              <span>2. 全片连贯配乐 &amp;「开头从哪段起播」精准选段</span>
+              <span class="sb-unbroken-pill">✅ 全程连贯播放 · 节点切换绝不切歌</span>
+            </div>
+            <div class="sb-bgm-source-switch">
+              <div class="seg-radio-group" id="sbBgmModeGroup">
+                <button class="seg-btn active" data-sbbgm="builtin">🔥 内置130BPM战歌</button>
+                <button class="seg-btn" data-sbbgm="custom">🎵 本地/已下载战歌</button>
+              </div>
+              <button class="btn btn-xs btn-slate" id="btnSbPickBgm">📂 选择本地音乐</button>
+            </div>
+          </div>
+
+          <!-- Built-in BGM Info Banner -->
+          <div class="sb-builtin-bgm-banner" id="sbBuiltinBgmPane">
+            <div class="sb-builtin-icon">🔥</div>
+            <div>
+              <div style="font-weight:700;color:#f1f5f9">当前启用：内置 130 BPM 暗黑战术 Reese Bass 电子战歌 + 808 爆头震击 + 残局心跳</div>
+              <div class="muted-xs" style="margin-top:2px">
+                配乐将从 #01 开篇节点重拍起播，跨所有闪切节点一气呵成连贯推进至终章压轴并同步淡出。如需使用自定义歌曲并挑选副歌起点，请点击右上角「🎵 本地/已下载战歌」或「📂 选择本地音乐」。
+              </div>
+            </div>
+          </div>
+
+          <!-- Custom BGM Interactive Waveform & Start-Point Picker -->
+          <div class="sb-custom-bgm-pane hidden" id="sbCustomBgmPane">
+            <div class="sb-track-info-row">
+              <div class="sb-track-name-wrap">
+                <span class="cyan-text" style="font-weight:800" id="lblSbTrackName">未选择音频文件</span>
+                <span class="sb-track-meta" id="lblSbTrackMeta"></span>
+              </div>
+              <div class="sb-audition-controls">
+                <span class="sb-window-readout" id="lblSbWindowReadout">起播 00:00 ➔ 结束 00:45</span>
+                <button class="btn btn-sm btn-cyan" id="btnSbAuditionCue">▶ 从此起点试听</button>
+              </div>
+            </div>
+
+            <div class="sb-start-mode-row">
+              <div class="seg-radio-group seg-3col" id="sbStartCueModeGroup">
+                <button class="seg-btn active" data-scue="auto">🎯 智能识别副歌/高潮起播 (推荐)</button>
+                <button class="seg-btn" data-scue="from_zero">⏮ 从 00:00 音乐开头完整起播</button>
+                <button class="seg-btn" data-scue="manual">✂️ 手动点击/拖动波形选起点</button>
+              </div>
+            </div>
+
+            <!-- Smart Detected Cue Chips -->
+            <div class="sb-cue-chips-row" id="sbCueChipsRow"></div>
+
+            <!-- Interactive 112-Bar Energy Waveform with Active Video Span Overlay -->
+            <div class="sb-waveform-stage" id="sbWaveformStage" title="点击或按住拖动可直接调整音乐起播位置">
+              <div class="sb-waveform-bars" id="sbWaveformBars"></div>
+              <div class="sb-waveform-window" id="sbWaveformWindow">
+                <div class="sb-wf-handle"></div>
+                <span class="sb-wf-win-tag" id="lblSbWfWinTag">▶ 起播 00:00</span>
+              </div>
+            </div>
+
+            <div class="sb-fine-slider-row">
+              <span class="muted-xs">微调起播秒数:</span>
+              <input type="range" id="rngSbStartSec" min="0" max="240" step="0.2" value="0" class="tactical-range" />
+              <span class="sb-sec-mono" id="lblSbExactSec">00:00.0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-ghost" id="btnCancelStoryboard">← 返回修改节点或模板</button>
+        <div class="modal-footer-right">
+          <button class="btn btn-slate" id="btnSaveOrderOnly" title="仅保存当前排片顺序与配乐起点，暂不启动 CS2">💾 保存排片暂不开录</button>
+          <button class="btn btn-gold btn-launch-confirm" id="btnConfirmStoryboardLaunch">
+            🚀 确认顺序与音乐起点 · 立即启动全屏内录与剪辑
+          </button>
         </div>
       </div>
     </div>

@@ -27,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from core.audio_engine import analyze_bgm_overview
 from core.config import (
     APP_ROOT,
     BUNDLE_ROOT,
@@ -65,12 +66,13 @@ from core.strategy_engine import (
 )
 from core.styles import (
     COLOR_GRADE_LABELS,
+    INTER_NODE_MODE_LABELS,
     INTRO_MODE_LABELS,
     ORDERED_STYLE_IDS,
     STYLE_TEMPLATES,
     DirectorConfig,
 )
-from core.video_composer import compose_export_pipeline
+from core.video_composer import build_master_collection_plan, compose_export_pipeline
 
 WEB_ASSETS_DIR = (
     (BUNDLE_ROOT / "ui" / "web")
@@ -172,6 +174,8 @@ class StudioStateController:
         self.online_tracks: list[OnlineTrack] = []
         self._online_track_map: dict[str, OnlineTrack] = {}
         self.previewing_track_id: str = ""
+        self.previewing_start_sec: float = -1.0
+        self._bgm_overview_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
 
         self.worker_thread: threading.Thread | None = None
         self.cancel_event = threading.Event()
@@ -188,7 +192,7 @@ class StudioStateController:
         self.shutdown_requested: bool = False
 
         self.append_log(
-            f"系统就绪 (v2.1 HTML5 GPU 加速工作台)：CS2客户端 v{self.client_patch.get('patch_str') or '未知'} | "
+            f"系统就绪 (v2.2 HTML5 GPU 加速工作台 · 节点闪切 & 自由排片 & 全片连贯配乐)：CS2客户端 v{self.client_patch.get('patch_str') or '未知'} | "
             f"原生全屏 {self.game_vid_cfg['aspect_label']} ({self.game_vid_cfg['width']}×{self.game_vid_cfg['height']}) 拉伸管线待命。"
         )
 
@@ -247,10 +251,11 @@ class StudioStateController:
                 "color_grade_id": p.color_grade_id,
                 "default_slowmo": p.default_slowmo,
                 "recommended_bgm_query": p.recommended_bgm_query,
+                "inter_node_mode": p.inter_node_mode,
             })
 
         return {
-            "version": "2.1.0",
+            "version": "2.2.0",
             "client_patch": self.client_patch,
             "game_video": {
                 "width": gw,
@@ -262,6 +267,7 @@ class StudioStateController:
             "disk": self.get_disk_payload(),
             "styles": styles_payload,
             "intro_modes": [{"code": k, "label": v} for k, v in INTRO_MODE_LABELS.items()],
+            "inter_node_modes": [{"code": k, "label": v} for k, v in INTER_NODE_MODE_LABELS.items()],
             "color_grades": [{"code": k, "label": v} for k, v in COLOR_GRADE_LABELS.items()],
             "resolution_options": res_options,
             "analysis": self.serialize_analysis(),
@@ -355,11 +361,17 @@ class StudioStateController:
             epov_cnt = sum(1 for k in h.kills if qualifies_for_enemy_pov(k))
             default_epov = bool(dcfg_cur.enable_enemy_pov and epov_cnt > 0)
             open_sky = bool((h.global_cam_profile or {}).get("is_open_sky", True))
+            combat_span = (
+                max(0.0, float(h.kills[-1]["tick"] - h.kills[0]["tick"]) / max(1.0, float(res.tickrate)))
+                if len(h.kills) >= 2
+                else 0.0
+            )
 
             highlights_out.append({
                 "highlight_id": h.highlight_id,
                 "round_num": h.round_num,
                 "first_kill_tick": int(h.kills[0]["tick"]) if h.kills else 0,
+                "combat_span_sec": round(combat_span, 2),
                 "is_pistol_round": h.is_pistol_round,
                 "player_steamid": h.player_steamid,
                 "player_name": h.player_name,
@@ -614,29 +626,69 @@ class StudioStateController:
             ]
         }
 
-    def toggle_preview_music(self, track_id: str = "", local_path: str = "") -> dict[str, Any]:
-        if self.previewer.is_playing and (not track_id or track_id == self.previewing_track_id):
+    def analyze_local_bgm(self, local_path: str = "", est_video_dur: float = 42.0) -> dict[str, Any]:
+        lp = Path((local_path or self.settings.get("custom_bgm_path", "") or "").strip())
+        if not lp.exists() or not lp.is_file():
+            return {"available": False, "reason": "尚未选择有效的本地 BGM 音频文件"}
+
+        est_clamped = max(8.0, min(300.0, float(est_video_dur or 42.0)))
+        cache_key = (str(lp.resolve()), lp.stat().st_mtime_ns, int(round(est_clamped / 5.0)))
+        with self.lock:
+            cached = self._bgm_overview_cache.get(cache_key)
+        if cached is not None:
+            return {"available": True, **cached}
+
+        info = analyze_bgm_overview(lp, est_video_dur=est_clamped, n_bars=112)
+        with self.lock:
+            self._bgm_overview_cache[cache_key] = info
+            if len(self._bgm_overview_cache) > 24:
+                self._bgm_overview_cache.pop(next(iter(self._bgm_overview_cache)))
+        return {"available": True, **info}
+
+    def toggle_preview_music(
+        self,
+        track_id: str = "",
+        local_path: str = "",
+        start_sec: float | None = None,
+    ) -> dict[str, Any]:
+        seek_sec = max(0.0, float(start_sec)) if start_sec is not None else 0.0
+        target_id = track_id or "__local__"
+
+        # Stop if clicking the exact same already-playing track & same offset (or explicit stop with no seek jump)
+        if self.previewer.is_playing and (
+            not (track_id or local_path)
+            or (
+                target_id == self.previewing_track_id
+                and (start_sec is None or abs(seek_sec - self.previewing_start_sec) <= 0.35)
+            )
+        ):
             self.previewer.stop()
             self.previewing_track_id = ""
-            return {"playing": False, "track_id": ""}
+            self.previewing_start_sec = -1.0
+            return {"playing": False, "track_id": "", "start_sec": 0.0}
 
         self.previewer.stop()
         self.previewing_track_id = ""
+        self.previewing_start_sec = -1.0
 
         if track_id and track_id in self._online_track_map:
             tr = self._online_track_map[track_id]
             pfile = download_online_track(tr, save_to_library=False, max_bytes=420_000)
-            self.previewer.play_file(pfile)
+            self.previewer.play_file(pfile, start_sec=0.0)
             self.previewing_track_id = track_id
+            self.previewing_start_sec = 0.0
             self.append_log(f"♪ 正在后台极速试听 ({tr.source_badge}): {tr.title} — {tr.artist}")
-            return {"playing": True, "track_id": track_id}
+            return {"playing": True, "track_id": track_id, "start_sec": 0.0}
 
         lp = Path((local_path or self.settings.get("custom_bgm_path", "")).strip())
         if lp.exists() and lp.is_file():
-            self.previewer.play_file(lp)
+            self.previewer.play_file(lp, start_sec=seek_sec)
             self.previewing_track_id = "__local__"
-            self.append_log(f"♪ 正在试听本地配乐素材: {lp.name}")
-            return {"playing": True, "track_id": "__local__"}
+            self.previewing_start_sec = seek_sec
+            mm = int(seek_sec) // 60
+            ss = int(seek_sec) % 60
+            self.append_log(f"♪ 正在从 {mm:02d}:{ss:02d} 起点试听本地配乐: {lp.name}")
+            return {"playing": True, "track_id": "__local__", "start_sec": round(seek_sec, 2)}
 
         raise FileNotFoundError("请先联网搜索并选择一首曲目，或指定有效的本地音乐文件。")
 
@@ -667,7 +719,7 @@ class StudioStateController:
             self.update_settings(settings_patch)
 
         cfg = dict(self.settings)
-        selected_ids_req = set(payload.get("selected_ids") or [])
+        ordered_ids_req = [str(x).strip() for x in (payload.get("selected_ids") or []) if str(x).strip()]
         victim_pov_map_req: dict[str, bool] = {
             str(k): bool(v) for k, v in (payload.get("victim_pov_map") or {}).items()
         }
@@ -675,17 +727,20 @@ class StudioStateController:
         # NEVER allow any other player's highlight to sneak into the render batch!
         locked_player_sid = str(payload.get("locked_player_steamid") or "").strip()
 
+        hl_lookup = {hl.highlight_id: hl for hl in self.analysis.highlights}
+        seen_hids: set[str] = set()
         selected_hls: list[MultiKillHighlight] = []
         skipped_foreign: list[str] = []
-        for hl in self.analysis.highlights:
-            if hl.highlight_id not in selected_ids_req:
+        for hid in ordered_ids_req:
+            if hid in seen_hids or hid not in hl_lookup:
                 continue
+            seen_hids.add(hid)
+            hl = hl_lookup[hid]
             if locked_player_sid and locked_player_sid != "ALL" and hl.player_steamid != locked_player_sid:
                 skipped_foreign.append(f"{hl.highlight_id}({hl.player_name})")
                 continue
             selected_hls.append(hl)
 
-        selected_hls.sort(key=lambda h: (h.round_num, h.kills[0]["tick"]))
         if not selected_hls:
             raise ValueError("未勾选有效的高光节点（若已筛选特定玩家，请勾选该玩家名下的至少 1 个高光节点）。")
 
@@ -722,16 +777,24 @@ class StudioStateController:
             try:
                 dcfg = DirectorConfig.from_settings(cfg)
                 s_prof = dcfg.profile
+                inter_mode = dcfg.inter_node_mode
+                inter_lbl = INTER_NODE_MODE_LABELS.get(inter_mode, inter_mode)
                 mvp_hl = max(selected_hls, key=lambda h: h.score)
                 forced_epov_total = sum(1 for v in node_epov_modes.values() if v == "force")
                 players_involved = sorted({f"{h.player_name}({h.player_steamid})" for h in selected_hls})
+                order_chain = " ➔ ".join(
+                    f"#{idx_s + 1}:R{h.round_num:02d}({h.kill_count}K)" for idx_s, h in enumerate(selected_hls)
+                )
 
                 self.append_log("=" * 72)
                 self.append_log(
-                    f"🎬 开始自动化成片任务：共选中 {len(selected_hls)} 段战术节点 (含 {forced_epov_total} 段必带受害者视角) | "
+                    f"🎬 开始自动化成片任务：共编排 {len(selected_hls)} 段战术节点 (含 {forced_epov_total} 段必带受害者视角) | "
                     f"目标主角: {', '.join(players_involved)}"
                 )
-                self.append_log(f"  导演风格: 【{s_prof.title_cn}】 | 导出模式: {cfg.get('export_mode', 'both')}")
+                self.append_log(f"  排片顺序: {order_chain}")
+                self.append_log(
+                    f"  导演风格: 【{s_prof.title_cn}】 | 节点衔接: {inter_lbl} | 导出模式: {cfg.get('export_mode', 'both')}"
+                )
                 if dcfg.enable_mvp_showcase or dcfg.intro_mode == "mvp_low_angle":
                     self.append_log(
                         f"  🏆 本场最佳特写主角: {mvp_hl.player_name} (第 {mvp_hl.round_num} 回合 {mvp_hl.kill_count}杀 · "
@@ -744,7 +807,7 @@ class StudioStateController:
                     ep_mode = node_epov_modes.get(hl.highlight_id, "off")
                     plan = build_round_edit_plan(
                         hl=hl,
-                        prefix=f"r{hl.round_num:02d}_p{i + 1}",
+                        prefix=f"s{i + 1:02d}_r{hl.round_num:02d}",
                         enable_enemy_pov=(ep_mode != "off"),
                         enable_3d_cam=dcfg.has_any_3d_cam,
                         slowmo_factor=dcfg.slowmo_factor,
@@ -758,12 +821,12 @@ class StudioStateController:
                     c_chain = " + ".join(plan.camera_summary) if plan.camera_summary else "纯主视角"
                     ep_tag = "👁必带受害者POV" if ep_mode == "force" else "无受害者POV"
                     self.append_log(
-                        f"  [节点规划] R{hl.round_num:02d} {hl.player_name} ({hl.badge_title} · {ep_tag}): "
+                        f"  [顺位 #{i + 1:02d}] R{hl.round_num:02d} {hl.player_name} ({hl.badge_title} · {ep_tag}): "
                         f"{len(plan.takes)} 机位 [{c_chain}] | 内部衔接: [{t_chain}]"
                     )
 
                 inter_bridges = []
-                if cfg["export_mode"] in ("merge", "both") and len(plans) >= 2 and dcfg.enable_inter_bridge:
+                if cfg["export_mode"] in ("merge", "both") and len(plans) >= 2 and inter_mode == "bridge_3d":
                     inter_bridges = build_inter_multikill_bridges(
                         nav_graph=analysis_ref.nav_graph,
                         plans=plans,
@@ -777,7 +840,12 @@ class StudioStateController:
                             f"➔ R{br.to_highlight.round_num} ({br.to_highlight.kill_count}K) · 3D走廊轨迹 {arc:.0f}u"
                         )
 
-                self.set_stage(0.05, "阶段 1/2：正在以原生全屏 4:3 拉伸模式录制 CS2 多视角素材（请勿手动关闭游戏）...")
+                req_takes: set[str] | None = None
+                if cfg.get("export_mode") == "merge" and len(plans) >= 2:
+                    master_prev = build_master_collection_plan(plans, inter_bridges, inter_node_mode=inter_mode)
+                    req_takes = {s.take_name for s in master_prev.segments}
+
+                self.set_stage(0.05, "阶段 1/2：正在以原生全屏 4:3 拉伸模式顺时序录制 CS2 多视角素材（请勿手动关闭游戏）...")
                 exact_ticks = run_hlae_batch_capture(
                     dem_path=analysis_ref.dem_path,
                     cs2_root=Path(cfg["cs2_root"]),
@@ -786,17 +854,19 @@ class StudioStateController:
                     capture_fps=int(cfg.get("capture_fps", 60)),
                     resolution_mode=str(cfg.get("resolution_mode", "game_stretched_1080p")),
                     export_mode=str(cfg.get("export_mode", "both")),
+                    required_take_names=req_takes,
                     log_cb=self.append_log,
                     progress_cb=lambda f, msg: self.set_stage(0.05 + f * 0.52, f"阶段 1/2 (CS2全屏内录): {msg}"),
                     cancel_event=self.cancel_event,
                 )
 
-                self.set_stage(0.57, "阶段 2/2 (后期合成与合并): 正在启动多核并发补帧、转场衔接与显卡硬件压制...")
+                self.set_stage(0.57, "阶段 2/2 (后期合成与合并): 正在启动多核并发补帧、连贯配乐混音与显卡硬件压制...")
                 outputs = compose_export_pipeline(
                     plans=plans,
                     exact_start_ticks=exact_ticks,
                     output_dir=Path(cfg["output_dir"]),
                     inter_bridges=inter_bridges,
+                    inter_node_mode=inter_mode,
                     export_mode=str(cfg.get("export_mode", "both")),
                     capture_fps=int(cfg.get("capture_fps", 60)),
                     resolution_mode=str(cfg.get("resolution_mode", "game_stretched_1080p")),
@@ -804,6 +874,8 @@ class StudioStateController:
                     bgm_mode=str(cfg.get("bgm_mode", "builtin")),
                     custom_bgm_path=str(cfg.get("custom_bgm_path", "")),
                     bgm_volume=float(cfg.get("bgm_volume", 0.80)),
+                    bgm_start_mode=str(cfg.get("bgm_start_mode", "auto")),
+                    bgm_start_sec=float(cfg.get("bgm_start_sec", 0.0)),
                     auto_clean=True,
                     log_cb=self.append_log,
                     progress_cb=lambda f, msg: self.set_stage(0.57 + f * 0.43, f"阶段 2/2 · {msg}"),
@@ -1010,9 +1082,17 @@ def create_studio_http_server(controller: StudioStateController) -> ThreadingHTT
                     out = controller.search_music(str(body.get("query", "") or ""))
                     self._send_json(HTTPStatus.OK, {"ok": True, **out})
                 elif route == "/api/music/preview":
+                    raw_seek = body.get("start_sec")
                     out = controller.toggle_preview_music(
                         track_id=str(body.get("track_id", "") or ""),
                         local_path=str(body.get("local_path", "") or ""),
+                        start_sec=(float(raw_seek) if raw_seek is not None else None),
+                    )
+                    self._send_json(HTTPStatus.OK, {"ok": True, **out})
+                elif route == "/api/music/analyze_bgm":
+                    out = controller.analyze_local_bgm(
+                        local_path=str(body.get("local_path", "") or ""),
+                        est_video_dur=float(body.get("est_video_dur") or 42.0),
                     )
                     self._send_json(HTTPStatus.OK, {"ok": True, **out})
                 elif route == "/api/music/download":

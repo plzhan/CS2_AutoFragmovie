@@ -380,14 +380,17 @@ DEFAULT_SETTINGS = {
     "enable_duel_3p": False,                    # Duel process 3rd-person dual-framing camera
     "enable_global_overview": False,            # Global battlefield Spidercam drop-in / cutaway
     "enable_enemy_pov": True,
-    "enable_3d_cam": True,
-    "enable_inter_bridge": True,
+    "enable_3d_cam": False,
+    "enable_inter_bridge": False,
+    "inter_node_mode": "flash_cut",             # "flash_cut" | "whip_cut" | "bridge_3d"
     "enable_outro_pullback": True,
     "color_grade_id": "classic_vivid",
     "slowmo_factor": 0.48,                      # 0.35 ~ 1.00
     "bgm_mode": "builtin",                      # "builtin" | "custom"
     "custom_bgm_path": "",
     "bgm_volume": 0.80,
+    "bgm_start_mode": "auto",                   # "auto" | "from_zero" | "manual"
+    "bgm_start_sec": 0.0,
     "capture_fps": 60,                          # 60 (smooth real-time) or 120 (supersampled)
     "output_crf": 16,
     "auto_clean_cache": True,

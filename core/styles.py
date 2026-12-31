@@ -34,6 +34,12 @@ INTRO_MODE_LABELS: dict[str, str] = {
 }
 INTRO_LABEL_TO_MODE: dict[str, str] = {v: k for k, v in INTRO_MODE_LABELS.items()}
 
+INTER_NODE_MODE_LABELS: dict[str, str] = {
+    "flash_cut": "⚡ 高能闪切衔接 (默认推荐 · 零停顿最流畅)",
+    "whip_cut": "💨 动模甩镜快切 (无闪白横向急甩衔接)",
+    "bridge_3d": "🌐 3D 空间移步换境 (跨场景走廊穿梭入眼)",
+}
+
 COLOR_GRADE_LABELS: dict[str, str] = {
     "classic_vivid": "原版实战锐利色彩 (Classic Vivid)",
     "mvp_warm_gold": "暖金传奇荣耀色调 (MVP Warm Gold)",
@@ -121,6 +127,7 @@ class DirectorStyleProfile:
     sub_cut_gap_sec: float
     impact_flash_boost: float
     recommended_bgm_query: str
+    inter_node_mode: str = "flash_cut"
     # (transition_code, duration_sec, cn_label, probability_weight)
     transition_pool: tuple[tuple[str, float, str, float], ...] = field(default_factory=tuple)
 
@@ -132,15 +139,15 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         title_cn="🎯 经典实战破点（原版默认模板）",
         badge="原版经典",
         accent_hex="#00C2FF",
-        tagline="完整保留打磨成熟的原版风格：退身位 120° 高低弧环绕入眼 + 主/敌第一视角穿插 + 跨多杀3D移步换境。",
-        recipe_chain="开场: 120°高低弧入眼 ➔ 交火: 主视角 + 👁敌方受击POV ➔ 内部: 随机闪白/动模 ➔ 跨局: 🌐3D移步 ➔ 终章: 高空拉升黑屏",
+        tagline="经典实战节奏：开篇退身位 120° 高低弧环绕入眼 + 主/敌第一视角穿插 + 节点间极速高能闪切 + 全片配乐一气呵成。",
+        recipe_chain="开场: 120°高低弧入眼 ➔ 交火: 主视角 + 👁敌方受击POV ➔ 节点切换: ⚡高能闪切 ➔ 终章: 高空拉升黑屏",
         intro_mode="orbit_120",
         enable_mvp_showcase=False,
         enable_duel_3p=False,
         max_duel_3p_per_round=0,
         enable_global_overview=False,
         enable_enemy_pov=True,
-        enable_inter_bridge=True,
+        enable_inter_bridge=False,
         enable_outro_pullback=True,
         color_grade_id="classic_vivid",
         default_slowmo=0.48,
@@ -148,6 +155,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         sub_cut_gap_sec=1.75,
         impact_flash_boost=0.13,
         recommended_bgm_query="phonk",
+        inter_node_mode="flash_cut",
         transition_pool=(
             ("fadewhite", 0.14, "高能闪白", 0.42),
             ("hblur", 0.15, "水平动态模糊", 0.24),
@@ -169,7 +177,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         max_duel_3p_per_round=1,
         enable_global_overview=False,
         enable_enemy_pov=True,
-        enable_inter_bridge=True,
+        enable_inter_bridge=False,
         enable_outro_pullback=True,
         color_grade_id="mvp_warm_gold",
         default_slowmo=0.40,
@@ -177,6 +185,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         sub_cut_gap_sec=1.70,
         impact_flash_boost=0.16,
         recommended_bgm_query="高燃",
+        inter_node_mode="flash_cut",
         transition_pool=(
             ("zoomin", 0.16, "英雄空间推进", 0.34),
             ("fadewhite", 0.14, "荣耀高能闪白", 0.32),
@@ -198,7 +207,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         max_duel_3p_per_round=0,
         enable_global_overview=True,
         enable_enemy_pov=True,
-        enable_inter_bridge=True,
+        enable_inter_bridge=False,
         enable_outro_pullback=True,
         color_grade_id="esports_clean_cyan",
         default_slowmo=0.54,
@@ -206,6 +215,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         sub_cut_gap_sec=1.65,
         impact_flash_boost=0.10,
         recommended_bgm_query="drum and bass",
+        inter_node_mode="flash_cut",
         transition_pool=(
             ("zoomin", 0.16, "战术俯冲推进", 0.38),
             ("hblur", 0.15, "导播水平动模", 0.30),
@@ -227,7 +237,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         max_duel_3p_per_round=2,
         enable_global_overview=False,
         enable_enemy_pov=True,
-        enable_inter_bridge=True,
+        enable_inter_bridge=False,
         enable_outro_pullback=True,
         color_grade_id="duel_gunmetal",
         default_slowmo=0.44,
@@ -235,6 +245,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         sub_cut_gap_sec=1.50,
         impact_flash_boost=0.14,
         recommended_bgm_query="dark trap",
+        inter_node_mode="flash_cut",
         transition_pool=(
             ("whip_blur_left", 0.14, "左向战术甩镜", 0.32),
             ("whip_blur_right", 0.14, "右向战术甩镜", 0.32),
@@ -256,7 +267,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         max_duel_3p_per_round=1,
         enable_global_overview=False,
         enable_enemy_pov=True,
-        enable_inter_bridge=True,
+        enable_inter_bridge=False,
         enable_outro_pullback=True,
         color_grade_id="phonk_cyber_neon",
         default_slowmo=0.58,
@@ -264,6 +275,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         sub_cut_gap_sec=1.35,
         impact_flash_boost=0.22,
         recommended_bgm_query="phonk",
+        inter_node_mode="flash_cut",
         transition_pool=(
             ("whip_blur_left", 0.11, "极速左甩动模", 0.30),
             ("whip_blur_right", 0.11, "极速右甩动模", 0.30),
@@ -278,14 +290,14 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         badge="零闪白长镜头",
         accent_hex="#10B981",
         tagline="《1917》伪一镜到底战地沉浸感：近身越肩长推融进第一视角连续作战，全程禁用刺眼闪白，跨回合超柔顺3D走廊穿梭！",
-        recipe_chain="开场: 🎥长距离越肩跟随融进主视角 ➔ 交火: 主角连贯沉浸长镜头(0闪白/纯柔滑过渡) ➔ 跨局: 🌐超柔顺3D穿梭 ➔ 战地胶片调色",
+        recipe_chain="开场: 🎥长距离越肩跟随融进主视角 ➔ 交火: 主角连贯沉浸长镜头(0闪白) ➔ 节点切换: 💨柔滑甩镜快切 ➔ 战地胶片调色",
         intro_mode="ots_track",
         enable_mvp_showcase=False,
         enable_duel_3p=False,
         max_duel_3p_per_round=0,
         enable_global_overview=False,
         enable_enemy_pov=False,
-        enable_inter_bridge=True,
+        enable_inter_bridge=False,
         enable_outro_pullback=True,
         color_grade_id="cinema_film_warm",
         default_slowmo=0.76,
@@ -293,6 +305,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         sub_cut_gap_sec=3.20,
         impact_flash_boost=0.07,
         recommended_bgm_query="cyberpunk",
+        inter_node_mode="whip_cut",
         transition_pool=(
             ("fade", 0.22, "无痕空间叠化", 0.56),
             ("hblur", 0.18, "轻柔动模衔接", 0.44),
@@ -304,15 +317,15 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         title_cn="👑 全明星满配 · 旗舰导演剪辑版",
         badge="四维机位满配",
         accent_hex="#F43F5E",
-        tagline="集齐全部高阶镜头原语的旗舰大片模板：全场最佳低仰角慢镜开篇 + 全局高空俯冲 + 对枪第三视角 + 敌方POV + 3D移步换境！",
-        recipe_chain="总开篇: 🏆全场最佳仰拍(+后侧铭牌) ➔ 首局: 🦅全局高空俯冲 ➔ 交火: 主视角+⚔️对枪3P+👁敌方POV+🦅全局态势 ➔ 旗舰宽动态调色",
+        tagline="集齐全部高阶镜头原语的旗舰大片模板：全场最佳低仰角慢镜开篇 + 全局高空俯冲 + 对枪第三视角 + 敌方POV + 节点间高能闪切！",
+        recipe_chain="总开篇: 🏆全场最佳仰拍(+后侧铭牌) ➔ 首局: 🦅全局高空俯冲 ➔ 交火: 主视角+⚔️对枪3P+👁敌方POV+🦅全局态势 ➔ ⚡节点间闪切",
         intro_mode="global_drop",
         enable_mvp_showcase=True,
         enable_duel_3p=True,
         max_duel_3p_per_round=1,
         enable_global_overview=True,
         enable_enemy_pov=True,
-        enable_inter_bridge=True,
+        enable_inter_bridge=False,
         enable_outro_pullback=True,
         color_grade_id="allstar_anamorphic",
         default_slowmo=0.44,
@@ -320,6 +333,7 @@ STYLE_TEMPLATES: dict[str, DirectorStyleProfile] = {
         sub_cut_gap_sec=1.55,
         impact_flash_boost=0.16,
         recommended_bgm_query="高燃",
+        inter_node_mode="flash_cut",
         transition_pool=(
             ("zoomin", 0.15, "空间推进衔接", 0.26),
             ("fadewhite", 0.14, "高能闪白冲击", 0.26),
@@ -354,7 +368,8 @@ class DirectorConfig:
     max_duel_3p_per_round: int = 1
     enable_global_overview: bool = False
     enable_enemy_pov: bool = True
-    enable_inter_bridge: bool = True
+    enable_inter_bridge: bool = False
+    inter_node_mode: str = "flash_cut"
     enable_outro_pullback: bool = True
     color_grade_id: str = "classic_vivid"
     slowmo_factor: float = 0.48
@@ -390,6 +405,7 @@ class DirectorConfig:
             enable_global_overview=prof.enable_global_overview,
             enable_enemy_pov=prof.enable_enemy_pov,
             enable_inter_bridge=prof.enable_inter_bridge,
+            inter_node_mode=prof.inter_node_mode,
             enable_outro_pullback=prof.enable_outro_pullback,
             color_grade_id=prof.color_grade_id,
             slowmo_factor=prof.default_slowmo,
@@ -416,10 +432,15 @@ class DirectorConfig:
             base.enable_global_overview = bool(settings["enable_global_overview"])
         if "enable_enemy_pov" in settings:
             base.enable_enemy_pov = bool(settings["enable_enemy_pov"])
-        if "enable_3d_cam" in settings:
-            base.enable_inter_bridge = bool(settings["enable_3d_cam"])
-        if "enable_inter_bridge" in settings:
-            base.enable_inter_bridge = bool(settings["enable_inter_bridge"])
+        if "inter_node_mode" in settings and settings["inter_node_mode"] in INTER_NODE_MODE_LABELS:
+            base.inter_node_mode = str(settings["inter_node_mode"])
+            base.enable_inter_bridge = base.inter_node_mode == "bridge_3d"
+        else:
+            if "enable_3d_cam" in settings:
+                base.enable_inter_bridge = bool(settings["enable_3d_cam"])
+            if "enable_inter_bridge" in settings:
+                base.enable_inter_bridge = bool(settings["enable_inter_bridge"])
+            base.inter_node_mode = "bridge_3d" if base.enable_inter_bridge else prof.inter_node_mode
         if "enable_outro_pullback" in settings:
             base.enable_outro_pullback = bool(settings["enable_outro_pullback"])
         if "color_grade_id" in settings and settings["color_grade_id"] in COLOR_GRADE_CHAINS:
